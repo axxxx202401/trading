@@ -1,0 +1,108 @@
+# =============================================================================
+# 币安 U 本位合约 — 本地配置（勿把含真实密钥的文件提交到公开仓库）
+# =============================================================================
+
+binance:
+  # 交易用：testnet=true 时连测试网；testnet=false 时连正式网
+  api_key: "FP1oZQICVGtnW8r5ZDT16GbFLilHEYP4CkDOzNZdGGlqvRUOidCUI1DoJZAp8dhj"
+  secret_key: "wWzTjb3PBaLYTp5uNOI2hAuKpdJBZTjDntoxfvUanGe2wFDH01hiCEBXEBvyNorY"
+  # true=测试网下单 false=正式网下单
+  testnet: true
+  # true=用 mainnet_* 从正式网拉行情/统计（testnet 下单时必开）；false=增强数据也走测试网 REST
+  extra_data_from_mainnet: true
+  # 正式网 API Key / Secret（与上面测试网密钥分开；仅 DataFeed 使用）
+  mainnet_api_key: "INQpSQ05hfVnhTn1K32FDEuD24134I8OF7iJGURpPxGFeQSCEkCX70PVlMcPRCLc"
+  mainnet_secret_key: "Tod2LHqnTyJ1VdnFHVU91M8pDzRF4pLJ2Fcu4aljNih66bKDbDLpHIqp7S9CT6ST"
+  # false=单向(BOTH)；true=双向(LONG/SHORT)。币安 API 与网页均可切换 POST /fapi/v1/positionSide/dual，
+  # 限制相同：须无持仓、无挂单。程序启动时也会尝试切换（executor.initialize_symbols）。
+  # 建议：先在网页完成「双向持仓」→ 再设 true 并重启；在切成功之前若报错可暂改 false。
+  dual_position_mode: true
+
+# -----------------------------------------------------------------------------
+# 策略：中线 swing + 超短线 scalp（可单独开关）
+#
+# 「冷静期」说明：连续亏损达到 max_consecutive_losses 笔后，在 cooldown_seconds 内
+# **禁止新开仓**（代码里 executor 会调 RiskGuard.can_trade）。它不会自动提高胜率，
+# 作用是减少连亏时的报复性加仓与手续费磨损；冷静结束后恢复按规则下单。
+#
+# 「赚到钱」在工程上能做的是：少付手续费（降频、大单、限价）、只做预期毛利覆盖手续费的单
+# （min_tp1_profit_fee_mult）、止损止盈别太贴（少被噪音扫损）。
+# scalp 已从 15m/5m 拉长为 30m/15m，降低噪声与换手，仍与 swing 并行可调参。
+# 持续改进：定期跑 examples/analyze_journal.py --by-reason 看「止损/超时」占比；本地流水曾显示
+# scalp 在 BTC 上亏损集中，故默认 scalp 品种不含 BTC（可在 strategies.scalp.symbols 覆盖）。
+# -----------------------------------------------------------------------------
+strategies:
+  # --- 中线 swing：4H/1H，默认低频、宽止损止盈 ---
+  swing:
+    enabled: true
+  scalp:
+    enabled: true
+strategy_growth:
+  enabled: false
+  interval_sec: 21600
+  state_path: "data/strategy_growth_state.json"
+  journal_path: "data/trades_journal.csv"
+  min_close_trades: 12
+  recent_days: 45
+  win_rate_floor_pct: 38
+  win_rate_ceiling_pct: 55
+  bump: 0.12
+  relax: 0.06
+  max_bump_total: 0.7
+  max_relax_total: 0.35
+  # 本轮实际调整了门槛时发 Telegram（依赖下方 telegram.enabled）
+  telegram_on_adjust: true
+
+# -----------------------------------------------------------------------------
+# 验证日（根键仅作文档/人工记录，加载器会忽略未知键，不影响交易）
+# 本地流水已重置：data/trades_journal.csv、trading.log、fapi_trace.log 起点见 data/archive/
+# 约 24h 后复盘：python3 examples/analyze_journal.py
+# -----------------------------------------------------------------------------
+validation_run:
+  journal_reset_utc: "2026-03-30T01:52:52Z"
+  note: "双策略 swing+scalp；双向持仓以网页/API 实际为准；scalp 补仓见上；测试网下单"
+
+# -----------------------------------------------------------------------------
+# Telegram：成交通知与定时盈亏汇报（需先与 Bot 对话拿到 chat_id）
+# -----------------------------------------------------------------------------
+telegram:
+  # 是否发送 Telegram 消息
+  enabled: true
+  # BotFather 下发的 bot token
+  bot_token: "8606061594:AAEaeiI13G7RPLiNUmO1s1h7NNL15Umm_Fg"
+  # 私聊一般为正整数用户 ID；群组可能为负数
+  chat_id: "5970201154"
+  # main.py 运行时：长轮询接收指令（仅该 chat_id），查询账户/持仓/盈亏/状态
+  commands_enabled: true
+  # 普通消息→大模型；/help、持仓、账户 等→指令。与 Web 助手同源（需 oMLX、web/.env、requirements-web）
+  llm_chat_enabled: true
+
+# -----------------------------------------------------------------------------
+# 本地 oMLX（可选）：引擎信号变化时拉模型解说；learning 将样本写入 jsonl 供 LoRA 再训练
+# -----------------------------------------------------------------------------
+llm:
+  commentary_enabled: true
+  omlx_base_url: "http://127.0.0.1:8003/v1"
+  omlx_model: "trading-lora-fused"
+  omlx_api_key: "123456"          # 与 oMLX 后台 API 密钥一致；未开鉴权可留空
+  learning:
+    enabled: true
+    # false=测试网与主网都写入学习样本；true=仅 testnet 写入（避免实盘记样本时用）
+    testnet_only: false
+    jsonl_path: "data/lora/train_auto_append.jsonl"
+
+  # LoRA 定时流水线共用（nightly_lora_pipeline.sh / daily_lora_update.sh 会读入；临时覆盖可 export 同名环境变量）
+  lora_automation:
+    # true=无新样本也跑训练（耗 GPU）；false=仅当有 train_auto_append 新行合并后才训练
+    force_train_without_new_samples: false
+    # 训练并 fuse 成功后是否执行 restart_omlx.sh（让 API 用上最新 fused_model）
+    omlx_restart_after_train: true
+    # 是否发 Telegram（依赖顶层 telegram.enabled）
+    notify_telegram: true
+
+  # 主程序 main.py 常驻时：按本地时刻执行 daily_lora_update.sh（与 launchd 二选一）
+  # 若已用 LaunchAgents 跑 nightly_lora_pipeline.sh，请将 enabled 设为 false，避免重复训练
+  daily_autoupdate:
+    enabled: false
+    hour: 3
+    minute: 0

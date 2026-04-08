@@ -1,0 +1,3 @@
+# 可选：本地 LoRA 训练（与 bot 依赖分开安装更安全）
+# pip install -r /Volumes/TRANSCEND/works/objects/py/trading/requirements-llm.txt
+mlx-lm[train]

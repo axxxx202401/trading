@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trading"
+version = "0.0.0"
+description = "Binance USDT-M multi-strategy trading (local package layout)"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+src = ["backtest", "binance", "engine", "indicators", "llm", "risk", "strategy", "web", "tests"]
+extend-exclude = [
+  "web/frontend/node_modules",
+  ".claude",
+  ".venv",
+]
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "I", "W", "UP",
+  "FA",     # flake8-future-annotations
+  "RUF",    # ruff-specific
+]
+ignore = [
+  "E501",   # line length（由 formatter 管理）
+  "RUF001", # ambiguous unicode — 中文项目常见全角字符
+  "RUF002", # ambiguous unicode in docstring
+  "RUF003", # ambiguous unicode in comment
+  "RUF012", # mutable class variable（dataclass 常见）
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["backtest", "binance", "engine", "indicators", "llm", "risk", "strategy", "web"]
+
+# sys.path 注入后再导入项目根包（脚本/示例惯例）
+[tool.ruff.lint.per-file-ignores]
+"web/app.py" = ["E402"]
+"web/services/binance_service.py" = ["E402"]
+"engine/strategy_instance.py" = ["E402"]
+"main.py" = ["E402"]
+"examples/**" = ["E402"]
+"scripts/**" = ["E402"]
+"tests/**" = ["ANN"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false   # 渐进式 — 先宽松
+ignore_missing_imports = true
+exclude = ["web/frontend", ".venv", "__pycache__"]

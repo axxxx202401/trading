@@ -1,0 +1,15 @@
+# Web 控制台：包含 binance 客户端所需依赖（勿只装部分包）
+requests>=2.31.0
+websocket-client>=1.6.0
+python-dotenv>=1.0.0
+pyyaml>=6.0
+
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.9
+redis>=5.0.0
+httpx>=0.26.0
+pydantic-settings>=2.0.0
+ruamel.yaml>=0.18.0
+duckduckgo-search>=6.0.0

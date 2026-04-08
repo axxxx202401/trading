@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  已推荐使用 com.trading.nightly-lora.plist.example（含 Telegram + 热重载 oMLX）。
+  本文件仍调用 daily_lora_update.sh（无 Telegram），仅作兼容。
+
+  安装（路径按你机器修改）：
+    cp /Volumes/TRANSCEND/works/objects/py/trading/scripts/com.trading.daily-lora.plist.example \
+       ~/Library/LaunchAgents/com.trading.daily-lora.plist
+    # 编辑 plist 内路径与小时/分钟
+    launchctl load ~/Library/LaunchAgents/com.trading.daily-lora.plist
+
+  卸载：
+    launchctl unload ~/Library/LaunchAgents/com.trading.daily-lora.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.trading.daily-lora</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Volumes/TRANSCEND/works/objects/py/trading/scripts/daily_lora_update.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Volumes/TRANSCEND/works/objects/py/trading/data/lora/daily_lora_launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Volumes/TRANSCEND/works/objects/py/trading/data/lora/daily_lora_launchd.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+</dict>
+</plist>

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd：每日凌晨 3:00（本地时区）跑 nightly_lora_pipeline.sh
+  → 合并 train_auto_append → 训练 → fuse → 热重载 oMLX → Telegram 通知
+
+  安装:
+    cp /Volumes/TRANSCEND/works/objects/py/trading/scripts/com.trading.nightly-lora.plist.example \
+       ~/Library/LaunchAgents/com.trading.nightly-lora.plist
+    # 若路径不同请编辑 plist 内 ProgramArguments
+    launchctl load ~/Library/LaunchAgents/com.trading.nightly-lora.plist
+
+  安装后请在 binance/config.yaml 将 llm.daily_autoupdate.enabled 设为 false，
+  以免 main.py 内嵌定时与 launchd 重复训练。
+
+  卸载:
+    launchctl unload ~/Library/LaunchAgents/com.trading.nightly-lora.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.trading.nightly-lora</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Volumes/TRANSCEND/works/objects/py/trading/scripts/nightly_lora_pipeline.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Volumes/TRANSCEND/works/objects/py/trading/data/lora/nightly_lora_launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Volumes/TRANSCEND/works/objects/py/trading/data/lora/nightly_lora_launchd.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+</dict>
+</plist>

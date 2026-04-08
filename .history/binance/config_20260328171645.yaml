@@ -1,0 +1,120 @@
+# =============================================================================
+# 币安 U 本位合约 — 本地配置（勿把含真实密钥的文件提交到公开仓库）
+# =============================================================================
+
+binance:
+  # 交易用：testnet=true 时连测试网；testnet=false 时连正式网
+  api_key: "FP1oZQICVGtnW8r5ZDT16GbFLilHEYP4CkDOzNZdGGlqvRUOidCUI1DoJZAp8dhj"
+  secret_key: "wWzTjb3PBaLYTp5uNOI2hAuKpdJBZTjDntoxfvUanGe2wFDH01hiCEBXEBvyNorY"
+  # true=测试网下单 false=正式网下单
+  testnet: true
+  # 填好 mainnet_* 后改为 true，即可在测试网交易时用正式网拉行情/统计
+  extra_data_from_mainnet: false
+  # 正式网 API Key / Secret（与上面测试网密钥分开；仅 DataFeed 使用）
+  mainnet_api_key: "INQpSQ05hfVnhTn1K32FDEuD24134I8OF7iJGURpPxGFeQSCEkCX70PVlMcPRCLc"
+  mainnet_secret_key: "Tod2LHqnTyJ1VdnFHVU91M8pDzRF4pLJ2Fcu4aljNih66bKDbDLpHIqp7S9CT6ST"
+
+# -----------------------------------------------------------------------------
+# 策略：中线 swing + 超短线 scalp（可单独开关）
+#
+# 「冷静期」说明：连续亏损达到 max_consecutive_losses 笔后，在 cooldown_seconds 内
+# **禁止新开仓**（代码里 executor 会调 RiskGuard.can_trade）。它不会自动提高胜率，
+# 作用是减少连亏时的报复性加仓与手续费磨损；冷静结束后恢复按规则下单。
+#
+# 「赚到钱」在工程上能做的是：少付手续费（降频、大单、限价）、只做预期毛利覆盖手续费的单
+# （min_tp1_profit_fee_mult）、止损止盈别太贴（少被噪音扫损）。
+# scalp 已从 15m/5m 拉长为 30m/15m，降低噪声与换手，仍与 swing 并行可调参。
+# -----------------------------------------------------------------------------
+strategies:
+  # --- 中线 swing：4H/1H，默认低频、宽止损止盈 ---
+  swing:
+    # 是否启用该策略实例
+    enabled: true
+    # 该策略分配的资金上限（USDT），用于仓位与风控计算
+    capital: 4000
+    # 主周期 K 线（如 4h）与确认周期（如 1h），未写则用代码默认 4h/1h
+    # main_interval: "4h"
+    # confirm_interval: "1h"
+    # 每隔多少秒扫描一次交易对（越大交易越少、越省 API 与手续费）
+    scan_interval: 90
+    # 开仓所需多因子得分下限（绝对值越大信号越少、越偏「强信号」）
+    entry_threshold: 4.5
+    # 更强信号阈值，用于加减仓等逻辑
+    strong_threshold: 7.0
+    # 止损距离 = ATR × 本系数（越大止损越远、越不容易被洗出去，但单笔亏损可能更大）
+    stop_loss_atr_mult: 2.5
+    # 第一止盈距离相对止损的倍数（越大目标越远；费后是否够本还看 min_tp1_profit_fee_mult）
+    tp_ratio: 2.3
+    # 移动止损：价格有利后，止损跟随 = ATR × 本系数
+    trailing_atr_mult: 1.2
+    # 单笔最大杠杆上限（交易所侧仍受币种档位限制）
+    # leverage_max: 5
+    # 单笔风险占本策略资金比例（未写则用代码默认）
+    # risk_per_trade: 0.01
+    # 同时最多持仓品种数
+    # max_positions: 2
+    # 本策略资金最多同时用于开仓的比例（0~1）
+    # max_total_allocation: 0.30
+    # 每日允许计次的开仓次数上限（防过度交易）
+    # max_daily_trades: 10
+    # 持仓超过多少分钟可触发超时平仓（分钟）；不填表示不按时间强平
+    # max_hold_minutes: null
+    # 是否用限价挂单开仓
+    # use_limit_entry: true
+    # 限价单未成交超时秒数
+    # limit_entry_timeout: 120
+    # 单笔订单最小名义价值（USDT），过小不开仓以免手续费占比过高
+    min_order_notional_usdt: 60.0
+    # 假设的往返手续费比例（开仓+平仓），用于估算是否值得做；应略悲观于实际 taker 费率
+    fee_assume_round_trip_pct: 0.001
+    # 第一止盈目标「预期毛利」至少为「往返手续费×本倍数」才允许开仓（越大越少单、越挑剔）
+    min_tp1_profit_fee_mult: 7.0
+    # 首次止盈平仓比例（0.5=平一半再移动止损；1=一次全平）
+    # tp1_close_fraction: 0.5
+    # 拉 K 线最少条数
+    # min_data_size: 100
+    # 日亏损达到「本策略 capital × 本比例」则当日不再开仓
+    daily_loss_limit: 0.03
+    # 连续亏损多少笔触发冷静期（仅统计计入风控的平仓）
+    max_consecutive_losses: 2
+    # 冷静期时长（秒），期间禁止新开仓
+    cooldown_seconds: 10800
+
+  # --- 短线 scalp：30m/15m（比原 15m/5m 更慢一档，减少噪音扫损与手续费）---
+  scalp:
+    enabled: true
+    capital: 1000
+    # 主周期 / 确认周期（币安期货支持 30m、15m 等）
+    main_interval: "30m"
+    confirm_interval: "15m"
+    # 与 K 线匹配略拉长扫描间隔，少扫少交易
+    scan_interval: 90
+    entry_threshold: 2.8
+    strong_threshold: 4.5
+    # 限价挂单最长等待秒数（周期拉长后可略增）
+    limit_entry_timeout: 45
+    stop_loss_atr_mult: 2.2
+    # 止盈约为「止损距离×本值」；与 fee_assume、min_tp1_profit_fee_mult 一起保证毛利覆盖手续费
+    tp_ratio: 3.5
+    trailing_atr_mult: 1.0
+    max_daily_trades: 8
+    max_total_allocation: 0.30
+    min_order_notional_usdt: 100.0
+    fee_assume_round_trip_pct: 0.0012
+    min_tp1_profit_fee_mult: 8.0
+    daily_loss_limit: 0.04
+    max_consecutive_losses: 2
+    cooldown_seconds: 7200
+    # 周期变长后允许持仓更久再超时平仓（分钟）
+    max_hold_minutes: 480
+
+# -----------------------------------------------------------------------------
+# Telegram：成交通知与定时盈亏汇报（需先与 Bot 对话拿到 chat_id）
+# -----------------------------------------------------------------------------
+telegram:
+  # 是否发送 Telegram 消息
+  enabled: true
+  # BotFather 下发的 bot token
+  bot_token: "8606061594:AAEaeiI13G7RPLiNUmO1s1h7NNL15Umm_Fg"
+  # 私聊一般为正整数用户 ID；群组可能为负数
+  chat_id: "5970201154"

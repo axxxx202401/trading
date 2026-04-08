@@ -1,0 +1,28 @@
+# 币安 API 配置文件
+# 复制为 config.yaml 并填入你的密钥
+
+binance:
+  api_key: "FP1oZQICVGtnW8r5ZDT16GbFLilHEYP4CkDOzNZdGGlqvRUOidCUI1DoJZAp8dhj"
+  secret_key: "wWzTjb3PBaLYTp5uNOI2hAuKpdJBZTjDntoxfvUanGe2wFDH01hiCEBXEBvyNorY"
+  testnet: true    # true = 测试网, false = 实盘
+
+# 策略配置（固定金额分配）
+strategies:
+  swing:
+    enabled: true
+    capital: 4000          # 中线资金 4000U
+    # 其他参数使用默认值 (4H/1H, 阈值±4.0, 杠杆≤5x)
+
+  scalp:
+    enabled: true
+    capital: 1000          # 超短线资金 1000U
+    # 其他参数使用默认值 (5m/1m, 阈值±2.5, 杠杆≤10x)
+
+
+# Telegram 成交通知（可选）
+# 1. 与 @BotFather 创建 Bot，获取 token
+# 2. 与 Bot 对话后，访问 https://api.telegram.org/bot<token>/getUpdates 查看 chat_id
+telegram:
+  enabled: false
+  bot_token: ""
+  chat_id: ""       # 用户或群组 ID，字符串即可

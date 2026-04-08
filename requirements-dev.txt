@@ -1,0 +1,5 @@
+# 开发：含 Web 控制台全量依赖 + 测试与静态检查
+# pip install -r requirements-dev.txt
+-r requirements-web.txt
+pytest>=8.0.0
+ruff>=0.6.0

@@ -1,0 +1,188 @@
+# 币安 API 配置文件
+# 复制为 config.yaml 并填入你的密钥
+
+binance:
+  # 交易：testnet=true 用测试网密钥；testnet=false 用正式网密钥
+  api_key: "your_api_key_here"
+  secret_key: "your_secret_key_here"
+  testnet: true
+  # testnet=true 且要从正式网拉行情/统计时，必须再填一组正式网密钥（与上面测试网密钥分开）
+  extra_data_from_mainnet: true
+  mainnet_api_key: "your_mainnet_api_key_here"
+  mainnet_secret_key: "your_mainnet_secret_key_here"
+  # false=单向（反向单净额平仓）；true=双向对冲，多空可同时开（需交易所无持仓时切换）
+  dual_position_mode: false
+
+# -----------------------------------------------------------------------------
+# 策略仅来自 PostgreSQL（trading_web.strategy_templates.params + 合约绑定）。
+# 可选保留 strategy_source: database 供部分工具读取；交易进程已固定从库加载，无 yaml/auto 回退。
+# -----------------------------------------------------------------------------
+strategy_source: database
+
+# -----------------------------------------------------------------------------
+# 策略（二选一）
+#
+# A) 传统：仅 strategies.swing / strategies.scalp，各策略自带 symbols 列表（或未写则用默认三币）
+#
+# B) 按合约选策略（推荐更灵活）：配置 symbol_strategies 后，每个合约单独选 swing 或 scalp，
+#    参数 = 对应模板 strategies.<swing|scalp> 合并 symbol_overrides.<合约>。
+#    顶层 symbols: 要交易的合约列表（可省略，则取 symbol_strategies 的所有键）
+#
+# symbol_strategies:
+#   BTCUSDT: swing
+#   ETHUSDT: scalp
+#   SOLUSDT: scalp
+# symbol_overrides:
+#   BTCUSDT:
+#     entry_threshold: 5.0
+#     capital: 2000
+#   ETHUSDT:
+#     entry_threshold: 4.2
+# symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+# -----------------------------------------------------------------------------
+
+# 勿在本文件维护 strategies:（参数只在数据库 strategy_templates.params）
+# strategies:
+#   swing:
+#     enabled: true
+#     capital: 4000
+#     entry_threshold: 4.5
+#     strong_threshold: 7.0
+#     min_tp1_profit_fee_mult: 6.0
+#     use_dynamic_tp: true   # false 则止盈倍数与首平比例完全用配置固定值
+#     # true（默认）：止损距离=ATR×倍数 中的倍数随 ATR%、ADX 动态调节；false 则固定用 stop_loss_atr_mult
+#     use_dynamic_sl_atr: true
+#     # 锚点：实际倍数由 strategy/dynamic_tp.py 在行情下微调；中线默认约 stop_loss_atr_mult≈2.55、tp_ratio≈2.05
+#     # 补仓：swing/scalp 代码模板默认开启（摊薄成本、容错）；不想补仓时写 use_position_averaging: false
+#     # use_dynamic_averaging=true 时触发距离/加仓比例随 ADX/±DI/ATR% 在锚点上微调
+#     # use_averaging_leg_tp: true   # 补仓后单独挂「补仓数量」的止盈价（先于整单主止盈）；averaging_leg_tp_scale 调节远近
+#     daily_loss_limit: 0.03
+#     max_consecutive_losses: 2
+#     cooldown_seconds: 10800
+#   scalp:
+#     enabled: true
+#     capital: 1000
+#     max_daily_trades: 12
+#     scan_interval: 30
+#     min_tp1_profit_fee_mult: 7.0
+
+# Telegram 成交通知（可选）
+# 1. 与 @BotFather 创建 Bot，获取 token
+# 2. 与 Bot 对话后，访问 https://api.telegram.org/bot<token>/getUpdates 查看 chat_id
+#
+# commands_enabled / llm_chat_enabled 开启时：同一 bot_token 只允许一个进程做 getUpdates 长轮询。
+# 程序会用 data/telegram_getupdates_poll.lock（flock）互斥：后启动的进程会跳过指令线程并打日志。
+# 若仍见 HTTP 409 或重复回复，请只保留一处交易进程（勿同时 python main.py 与 uvicorn 内嵌机器人）。
+# offset 持久化：data/telegram_getupdates_offset_<chat>.txt
+telegram:
+  enabled: false
+  bot_token: ""
+  chat_id: ""       # 用户或群组 ID，字符串即可
+  # main.py 常驻时是否启用 getUpdates 指令（/help /持仓 /pnl 等，仅响应上方 chat_id）
+  commands_enabled: false
+  # 普通消息→大模型；/help、持仓、账户 等→指令（需 oMLX、llm、web/.env）
+  llm_chat_enabled: false
+  # 按事件类型开关（未列出的类型默认开启）。易刷屏项默认关：market_submit / cancel_orders / limit_fill_detail
+  # Web「运行时设置」页可写 PostgreSQL，与下表合并（库覆盖文件）；内嵌机器人约 30s 内刷新 notify。
+  # notify:
+  #   market_submit: true          # 市价 API 即时回报（orderId/avg/executedQty）
+  #   cancel_orders: true          # 平仓前撤单
+  #   limit_fill_detail: true      # 限价单轮询到 FILLED 时额外一条
+  #   position_ready: true         # 开仓完成（含策略名与 SL/TP 价）
+  #   limit_placed: true           # GTX 限价已提交
+  #   algo_sl_tp: true             # SL/TP 条件单 algoId（新挂/重挂/补挂等）
+  #   sl_tp_adjust: true           # 锚点变更：撤单待重挂（预告）
+  #   sl_tp_ensure: true           # 兜底补挂：缺单前撤单预告
+  #   close_full: true
+  #   close_partial: true
+  #   scale_in: true
+  #   risk_alert: true
+  #   generic: true                # 未分类 send_trade_event
+  #   alert_ws: true               # 运维：WebSocket 断开/恢复（另需 telegram.alerts.enabled）
+  #   alert_daily_loss: true       # 运维：UTC 日亏阈值
+  #   alert_main_loop: true        # 运维：主循环异常堆积
+  # 运维告警（与上表独立；须 enabled: true 且 bot_token/chat_id 有效）
+  # alerts:
+  #   enabled: false
+  #   ws_disconnect: true          # 行情 WS 断开/恢复边沿各告警（受 ws_cooldown_sec 限制）
+  #   ws_cooldown_sec: 300
+  #   daily_loss_threshold_usdt: null  # 例：50 表示今日(UTC)费后净额 ≤ -50 USDT 时每个 UTC 日最多一条
+  #   main_loop_errors_before_notify: 5
+  #   main_loop_error_window_sec: 600
+
+# -----------------------------------------------------------------------------
+# 数据库策略自适应（可选，需 strategy_source: database + PostgreSQL；流水读 trade_journal_events）
+# 按合约统计近期平仓胜率/PnL，规则式微调 symbol_strategy_bindings.extra_params
+# （entry_threshold、strong_threshold、stop_loss_atr_mult、tp_ratio），不直接改模板。
+# Web 内嵌机器人：有变更时可 restart_embedded_bot 重载；独立 main.py 需自行重启进程。
+# 非机器学习训练，与 strategy_growth（打分门槛 JSON）可并存，注意别重复过激调参。
+# -----------------------------------------------------------------------------
+# 策略成长（可选）：按 PG 平仓统计微调各策略 entry/strong 门槛增量（状态 data/strategy_growth_state.json）
+# 详见 strategy/strategy_growth.py、docs/PROJECT_IMPROVEMENT_PLAN.md P1-3
+# strategy_growth:
+#   enabled: false
+#   interval_sec: 21600
+#   min_close_trades: 12
+#   # 可选：亏损单中「止损类」reason 占比过高时，在 max_bump_total 内额外 +stop_loss_extra_bump（默认关）
+#   stop_loss_ratio_trigger_enabled: false
+#   min_losses_for_sl_ratio: 8
+#   stop_loss_share_floor_pct: 50
+#   stop_loss_extra_bump: 0.05
+#   # stop_loss_reason_substrings: ["STOP", "SL", "止损"]
+#   # 按合约子增量（与策略层 deltas 相加；默认关）
+#   # per_symbol_growth_enabled: false
+#   # min_close_trades_per_symbol: 20
+#   # symbol_bump: 0.06
+#   # symbol_relax: 0.04
+#   # max_symbol_delta_abs: 0.25
+# -----------------------------------------------------------------------------
+# db_strategy_adaptive:
+#   enabled: false
+#   interval_sec: 21600
+#   # journal_path 已废弃（仅兼容旧配置，可省略）
+#   min_close_trades: 15
+#   recent_days: 30
+#   win_rate_floor_pct: 42
+#   win_rate_ceiling_pct: 55
+#   restart_embedded_bot: true
+#   telegram_on_adjust: false
+
+# 行情分桶写库（可选）：主周期 ATR% 分位 + ADX，分桶变化时更新 extra_params 中止损/止盈锚点与补仓触发距离
+# 合并键见 trading_runtime_settings.config.market_regime_adaptive（DB 可覆盖本段）
+# market_regime_adaptive:
+#   enabled: false
+#   interval_sec: 3600
+#   atr_pctile_high: 72
+#   atr_pctile_low: 28
+#   telegram_on_adjust: false
+
+# 本地 oMLX / LoRA 辅助（可选）：信号变化时请求模型写日志；可选把样本追加到 jsonl 供再训练
+llm:
+  commentary_enabled: false
+  # true 时 Telegram 交易通知末尾追加一行 oMLX 短摘要（须配置 omlx_model 且服务可用）
+  telegram_digest_enabled: false
+  omlx_base_url: "http://127.0.0.1:8003/v1"
+  # 可选：管理后台根地址（默认由 omlx_base_url 去掉 /v1 推导）
+  # omlx_origin: "http://127.0.0.1:8003"
+  omlx_model: "trading-lora-fused"
+  # 须与 oMLX 主 API 密钥一致（子密钥无法 /admin/auto-login）；热重载依赖此密钥
+  omlx_api_key: ""
+  learning:
+    enabled: false
+    # false=测试网+主网都写入；true=仅 binance.testnet=true 时写入
+    testnet_only: false
+    jsonl_path: "data/lora/train_auto_append.jsonl"
+  # 可选：主循环按间隔写入「行情摘要 + 当前策略门槛/成长增量」NDJSON（非 chat 格式，供离线关联与构造训练样本）
+  # 详见 llm/market_context_log.py、docs/PROJECT_IMPROVEMENT_PLAN.md
+  market_context_log:
+    enabled: false
+    interval_sec: 900
+    jsonl_path: "data/lora/market_strategy_context.jsonl"
+    testnet_only: false
+    # 启用后，strategy_growth 本轮若调整门槛，会向同一 jsonl 追加一行 kind=strategy_growth_tick（regime_tag / ATR 分位）
+  # main.py 持续运行时：每天本地 hour:minute 自动合并/训练/fuse/热重载（需 mlx_lm 在 PATH 中）
+  daily_autoupdate:
+    enabled: false
+    hour: 3
+    minute: 30
+    force_train_without_new_samples: false

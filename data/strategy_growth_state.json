@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "deltas": {},
+  "meta": {
+    "last_stats": {
+      "scalp:ETHUSDT": {
+        "w": 6,
+        "l": 5,
+        "pnl": 15.673989
+      },
+      "scalp:SOLUSDT": {
+        "w": 9,
+        "l": 6,
+        "pnl": -0.556044
+      },
+      "turbo:SOLUSDT": {
+        "w": 1,
+        "l": 1,
+        "pnl": -1.813956
+      },
+      "swing:BTCUSDT": {
+        "w": 1,
+        "l": 0,
+        "pnl": 26.46441
+      }
+    }
+  },
+  "updated_utc": "2026-04-08T01:54:31Z",
+  "symbol_deltas": {
+    "swing": {},
+    "scalp": {},
+    "turbo": {}
+  }
+}
