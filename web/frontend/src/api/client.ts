@@ -36,11 +36,77 @@ export async function fetchKlines(symbol: string, interval: string, limit = 300)
   return data as { candles: Array<{ time: number; open: number; high: number; low: number; close: number; volume: number }> };
 }
 
-export async function fetchJournal(page: number, pageSize: number, strategy?: string, symbol?: string) {
+export type JournalListParams = {
+  page: number;
+  page_size: number;
+  strategy?: string;
+  symbol?: string;
+  /** 逗号分隔，如 CLOSE_FULL,CLOSE_PARTIAL */
+  event?: string;
+  from_utc?: string;
+  to_utc?: string;
+};
+
+export async function fetchJournal(params: JournalListParams) {
   const { data } = await api.get("/journal", {
-    params: { page, page_size: pageSize, strategy, symbol },
+    params: {
+      page: params.page,
+      page_size: params.page_size,
+      strategy: params.strategy,
+      symbol: params.symbol,
+      event: params.event,
+      from_utc: params.from_utc,
+      to_utc: params.to_utc,
+    },
   });
-  return data;
+  return data as {
+    total: number;
+    page: number;
+    page_size: number;
+    items: Array<{
+      id: number;
+      time_utc: string;
+      strategy: string;
+      symbol: string;
+      side: string;
+      event: string;
+      qty: string;
+      pnl_usdt_est: string | null;
+      reason: string;
+      note: string;
+    }>;
+  };
+}
+
+/** 平仓汇总：胜率、合计 PnL、原因分布（默认最近 30 天 UTC，可传 from/to） */
+export async function fetchJournalSummary(params?: {
+  strategy?: string;
+  symbol?: string;
+  from_utc?: string;
+  to_utc?: string;
+}) {
+  const { data } = await api.get("/journal/summary", {
+    params: {
+      strategy: params?.strategy,
+      symbol: params?.symbol,
+      from_utc: params?.from_utc,
+      to_utc: params?.to_utc,
+    },
+  });
+  return data as {
+    as_of_utc: string;
+    default_window_applied: boolean;
+    window: { from_utc: string | null; to_utc: string | null };
+    close_trades: number;
+    wins: number;
+    losses: number;
+    breakeven: number;
+    win_rate_pct: number | null;
+    total_pnl_usdt: number;
+    reason_top: Array<{ reason: string; count: number }>;
+    truncated: boolean;
+    hint_if_truncated: string | null;
+  };
 }
 
 /** K 线页：某合约最近平仓时间点（只读标注） */
@@ -79,6 +145,46 @@ export async function fetchStatsOverview(days: number) {
   };
 }
 
+/** trade_reviews 表：按策略前缀与时间窗的复盘统计（胜率、连续亏、分类/备注分布） */
+export async function fetchTradeReviewStats(
+  hours: number,
+  opts?: { strategyPrefix?: string; symbol?: string },
+) {
+  const { data } = await api.get("/stats/trade-reviews", {
+    params: {
+      hours,
+      strategy_prefix: opts?.strategyPrefix ?? "turbo",
+      symbol: opts?.symbol,
+    },
+  });
+  return data as {
+    hours: number;
+    strategy_prefix: string;
+    symbol_filter: string | null;
+    cutoff_utc: string;
+    as_of_utc: string;
+    hint_if_empty: string | null;
+    closes: number;
+    wins: number;
+    losses: number;
+    breakeven: number;
+    win_rate_pct: number | null;
+    total_pnl_usdt: number;
+    avg_pnl_usdt: number | null;
+    max_consecutive_losses: number;
+    loss_category_breakdown: Array<{ category: string; count: number; total_pnl: number }>;
+    notes_top: Array<{ notes: string; count: number }>;
+    per_strategy: Array<{
+      strategy: string;
+      closes: number;
+      wins: number;
+      losses: number;
+      win_rate_pct: number | null;
+      total_pnl: number;
+    }>;
+  };
+}
+
 /** 最近 N 天已实现盈亏（平仓汇总），与助手工具 get_pnl_summary 同源 */
 export async function fetchStatsPnlWindow(days: number) {
   const { data } = await api.get("/stats/pnl-window", { params: { days } });
@@ -104,54 +210,89 @@ export async function fetchStatsPnlWindow(days: number) {
   };
 }
 
+/** 与后端 ``build_dashboard_insight`` 一致，供仪表盘一次加载 */
+export type DashboardInsightPayload = {
+  testnet: boolean;
+  learning_hints: {
+    environment: string;
+    strategies_win_rate_below_40pct: string[];
+    testnet_zh: string | null;
+    mainnet_zh: string | null;
+  };
+  strategy_metric_snapshots: Array<{
+    snapshot_at_utc: string;
+    testnet: boolean;
+    env: string;
+    strategy_name: string;
+    window_label: string;
+    period_start_utc: string;
+    period_end_utc: string;
+    close_count: number;
+    win_count: number;
+    loss_count: number;
+    win_rate_pct: number | null;
+    total_pnl_usdt: number;
+    growth_delta: number | null;
+    symbol_deltas: Record<string, number> | null;
+  }>;
+  strategy_metric_snapshots_error: string | null;
+  pnl_7d: Awaited<ReturnType<typeof fetchStatsPnlWindow>>;
+  pnl_30d: Awaited<ReturnType<typeof fetchStatsPnlWindow>>;
+  adaptive: {
+    strategy_growth_enabled: boolean;
+    strategy_growth_interval_sec: number;
+    strategy_growth_min_close_trades: number;
+    db_strategy_adaptive_enabled: boolean;
+  };
+  growth_state: {
+    path_resolved: string;
+    exists: boolean;
+    deltas: Record<string, number>;
+    updated_utc?: string | null;
+    last_stats: Record<string, { w: number; l: number; pnl: number }>;
+    error?: string;
+  };
+  recent_closes: Array<{
+    time_utc: string;
+    strategy: string;
+    symbol: string;
+    side: string;
+    event: string;
+    pnl_usdt_est: string | null;
+    reason: string;
+  }>;
+  market_context_tail?: {
+    file_exists: boolean;
+    path_resolved: string;
+    records: Array<Record<string, unknown>>;
+    total_lines_in_file?: number;
+    tail_count?: number;
+    hint?: string;
+    error?: string;
+  };
+};
+
 /** 概览：7/30 天盈亏、策略成长状态、最近平仓、自适应开关、行情快照 tail */
 export async function fetchDashboardInsight() {
   const { data } = await api.get("/dashboard/insight");
-  return data as {
-    pnl_7d: Awaited<ReturnType<typeof fetchStatsPnlWindow>>;
-    pnl_30d: Awaited<ReturnType<typeof fetchStatsPnlWindow>>;
-    adaptive: {
-      strategy_growth_enabled: boolean;
-      strategy_growth_interval_sec: number;
-      strategy_growth_min_close_trades: number;
-      db_strategy_adaptive_enabled: boolean;
-    };
-    growth_state: {
-      path_resolved: string;
-      exists: boolean;
-      deltas: Record<string, number>;
-      updated_utc?: string | null;
-      last_stats: Record<string, { w: number; l: number; pnl: number }>;
-      error?: string;
-    };
-    recent_closes: Array<{
-      time_utc: string;
-      strategy: string;
-      symbol: string;
-      side: string;
-      event: string;
-      pnl_usdt_est: string | null;
-      reason: string;
-    }>;
-    market_context_tail?: {
-      file_exists: boolean;
-      path_resolved: string;
-      records: Array<Record<string, unknown>>;
-      total_lines_in_file?: number;
-      tail_count?: number;
-      hint?: string;
-      error?: string;
-    };
-  };
+  return data as DashboardInsightPayload;
 }
+
+export type DashboardSummary = {
+  usdt_balance: number | null;
+  positions: Array<Record<string, string | number | undefined>>;
+  position_count: number;
+  journal_rows_in_db: number;
+  testnet: boolean;
+  error: string | null;
+  insight?: DashboardInsightPayload;
+};
 
 export async function fetchSummary(opts?: { includeInsight?: boolean }) {
   const { data } = await api.get("/dashboard/summary", {
     params: opts?.includeInsight ? { include_insight: true } : {},
   });
-  return data as Record<string, unknown> & {
-    insight?: Awaited<ReturnType<typeof fetchDashboardInsight>>;
-  };
+  return data as DashboardSummary;
 }
 
 export async function fetchStatsReasons(days: number) {

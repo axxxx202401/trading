@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING
 
 from utils_pos_key import pos_key, sym_from_key
@@ -26,7 +25,7 @@ from strategy.dynamic_tp import (
     compute_tp_from_signal,
     generate_tp_plan,
 )
-from strategy.profile import DEFAULT_TRADING_SYMBOLS, TradingProfile
+from strategy.profile import TradingProfile
 
 
 def _profile_sl_tp_anchors_differ(a: TradingProfile, b: TradingProfile) -> bool:
@@ -130,9 +129,15 @@ class StrategyInstance:
         self._last_extra_data_reason: dict[str, str] = {}
         self._last_scan: float = 0.0
         self.paused: bool = False
-        self.symbols = tuple(
-            profile.symbols if profile.symbols else DEFAULT_TRADING_SYMBOLS
-        )
+        if profile.symbols:
+            self.symbols = tuple(profile.symbols)
+        elif profile.bind_symbol:
+            self.symbols = (profile.bind_symbol,)
+        else:
+            raise ValueError(
+                f"策略 {profile.strategy_key} 未配置 symbols，且未绑定 bind_symbol；"
+                "请在 config.yaml、strategy_templates 或 symbol_strategy_bindings 中显式指定合约。"
+            )
         self._growth_strat_delta: float = 0.0
         self._growth_symbol_deltas: dict[str, float] = {}
         self.time_filter = TimeFilter(enabled=profile.use_time_filter)
@@ -163,7 +168,6 @@ class StrategyInstance:
                 self.logger.error("%s 扫描 %s 异常: %s", self.tag, symbol, e)
 
         self.monitor.check_positions()
-        self.monitor.check_timeout(self.profile.max_hold_minutes)
         self._validate_existing_positions()
         self._update_prices()
 
@@ -645,6 +649,9 @@ class StrategyInstance:
         if ctx is None:
             return
 
+        # 止损前保护门：若仍有容错空间，且价格仅是高噪音回撤触发边缘，优先放宽 SL 给 DCA 留出空间
+        self._maybe_defer_stop_loss(pk, ctx)
+
         decision = decide(ctx, self.profile)
 
         if decision.action == Action.HOLD:
@@ -703,13 +710,13 @@ class StrategyInstance:
             strategy_name=self.profile.strategy_key,
             sl_atr_mult=sl_mult,
             tp_ratio=tp_r,
+            action_kind="scale_in",
         )
         if ok:
-            info["scale_in_count"] = info.get("scale_in_count", 0) + 1
-            info["last_scale_in_ts"] = time.time()
+            n = self.executor._active_orders.get(pk, {}).get("scale_in_count", 0)
             self.logger.info(
                 "%s %s 加仓成功 (第 %d 次) 盈利%.2f%%",
-                self.tag, pk, info["scale_in_count"], ctx.pnl_pct * 100,
+                self.tag, pk, n, ctx.pnl_pct * 100,
             )
 
     # ---------------------------------------------------------------
@@ -740,10 +747,10 @@ class StrategyInstance:
             if adx_result:
                 _, plus_di, minus_di = adx_result
 
-        trig_mult = float(p.averaging_trigger_atr_mult)
+        _trig_mult = float(p.averaging_trigger_atr_mult)
         qty_frac = float(p.averaging_qty_fraction)
         if getattr(p, "use_dynamic_averaging", True):
-            trig_mult, qty_frac = compute_dynamic_averaging_params(
+            _trig_mult, qty_frac = compute_dynamic_averaging_params(
                 plan.direction,
                 p.averaging_trigger_atr_mult,
                 p.averaging_qty_fraction,
@@ -770,6 +777,7 @@ class StrategyInstance:
             strategy_name=self.profile.strategy_key,
             sl_atr_mult=sl_mult,
             tp_ratio=tp_r,
+            action_kind="dca",
         )
         if ok:
             n = self.executor._active_orders.get(pk, {}).get("averaging_count", 0)
@@ -835,6 +843,65 @@ class StrategyInstance:
                     "%s %s SL收紧至保本 %.2f", self.tag, pk, breakeven_sl,
                 )
                 self._update_safety_net_after_action(pk, ctx)
+
+    def _maybe_defer_stop_loss(self, pk: str, ctx: PositionContext) -> None:
+        """
+        止损前保护门：
+        当价格逼近止损、且 DCA 尚有空间并非强反转时，适度外移 SL 避免噪音扫损。
+        """
+        state = self.stop_manager.get_state(pk)
+        if not state:
+            return
+        info = self.executor._active_orders.get(pk) or {}
+        p = self.profile
+        used = int(info.get("averaging_count", 0))
+        remaining = max(0, int(p.averaging_max_adds) - used)
+        if remaining <= 0:
+            return
+        if ctx.signal_reversed and ctx.signal_strength >= self.scorer.strong_threshold:
+            return
+        if ctx.pnl_pct >= 0:
+            return
+
+        dist_to_sl = (
+            (ctx.current_price - state.stop_loss) if ctx.direction == "LONG" else (state.stop_loss - ctx.current_price)
+        )
+        if dist_to_sl > ctx.atr_value * 0.18:
+            return
+
+        # 高噪音或低 ADX 时放宽更多，避免在震荡噪音里提前被扫
+        adx_v = ctx.adx_value or 25.0
+        noise_boost = 1.25 if ctx.atr_pct > 0.012 else 1.0
+        regime_boost = 1.25 if adx_v < 18 else 1.0
+        shift_atr = p.averaging_trigger_atr_mult * noise_boost * regime_boost
+        shift_atr = max(0.25, min(1.8, shift_atr))
+        shift = ctx.atr_value * shift_atr
+
+        old_sl = state.stop_loss
+        if ctx.direction == "LONG":
+            new_sl = old_sl - shift
+            # 保护：不超过动态系统上限
+            min_sl = ctx.entry_price - 8.0 * ctx.atr_value
+            new_sl = max(min_sl, new_sl)
+        else:
+            new_sl = old_sl + shift
+            max_sl = ctx.entry_price + 8.0 * ctx.atr_value
+            new_sl = min(max_sl, new_sl)
+
+        if abs(new_sl - old_sl) < 1e-9:
+            return
+        state.stop_loss = new_sl
+        self.logger.info(
+            "%s %s 止损前保护门生效: SL %.4f -> %.4f (dist=%.4f ATR=%.4f remainDCA=%d)",
+            self.tag,
+            pk,
+            old_sl,
+            new_sl,
+            dist_to_sl,
+            ctx.atr_value,
+            remaining,
+        )
+        self._update_safety_net_after_action(pk, ctx)
 
     # ---------------------------------------------------------------
     # 辅助: 统一计算 SL/TP 参数

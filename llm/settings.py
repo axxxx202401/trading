@@ -60,8 +60,7 @@ def _apply_llm_to_environ(llm: dict[str, Any]) -> None:
         ks = str(key).strip()
         if ks:
             os.environ["OMLX_API_KEY"] = ks
-        else:
-            os.environ.pop("OMLX_API_KEY", None)
+        # 不在 YAML 中写密钥时保留 ``.env`` 里已设置的 OMLX_API_KEY
 
     ots = llm.get("omlx_timeout_sec")
     if ots is not None:

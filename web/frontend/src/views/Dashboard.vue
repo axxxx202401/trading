@@ -17,21 +17,25 @@ import { createChart, type IChartApi, type ISeriesApi, type AreaSeriesPartialOpt
 import {
   fetchSummary,
   syncJournal,
-  fetchDashboardInsight,
   fetchEquityCurve,
   fetchKeyMetrics,
   fetchBotStatus,
+  fetchTradeReviewStats,
+  type DashboardInsightPayload,
+  type DashboardSummary,
   type KeyMetrics,
   type EquityPoint,
   type BotStatusResponse,
 } from "../api/client";
 
-type DashboardInsight = Awaited<ReturnType<typeof fetchDashboardInsight>>;
+type TradeReviewAgg = Awaited<ReturnType<typeof fetchTradeReviewStats>>;
 
 const message = useMessage();
 const loading = ref(true);
-const summary = ref<Record<string, unknown> | null>(null);
-const insight = ref<DashboardInsight | null>(null);
+const summary = ref<DashboardSummary | null>(null);
+const insight = ref<DashboardInsightPayload | null>(null);
+const review24h = ref<TradeReviewAgg | null>(null);
+const review7d = ref<TradeReviewAgg | null>(null);
 const metrics = ref<KeyMetrics | null>(null);
 const equityData = ref<EquityPoint[]>([]);
 const botStatus = ref<BotStatusResponse | null>(null);
@@ -42,17 +46,21 @@ let areaSeries: ISeriesApi<"Area"> | null = null;
 async function load() {
   loading.value = true;
   try {
-    const [s, m, eq, bs] = await Promise.all([
+    const [s, m, eq, bs, r24, r7] = await Promise.all([
       fetchSummary({ includeInsight: true }),
       fetchKeyMetrics(30).catch(() => null),
       fetchEquityCurve(30).catch(() => ({ data: [] })),
       fetchBotStatus().catch(() => null),
+      fetchTradeReviewStats(24).catch(() => null),
+      fetchTradeReviewStats(24 * 7).catch(() => null),
     ]);
     summary.value = s;
-    insight.value = (s.insight as DashboardInsight) ?? null;
+    insight.value = s.insight ?? null;
     metrics.value = m;
     equityData.value = eq.data;
     botStatus.value = bs;
+    review24h.value = r24;
+    review7d.value = r7;
     await nextTick();
     renderChart();
   } catch (e) {
@@ -127,6 +135,24 @@ const closeColumns: DataTableColumns = [
   { title: "合约", key: "symbol", width: 100 },
   { title: "盈亏", key: "pnl_usdt_est", width: 100 },
   { title: "原因", key: "reason", ellipsis: { tooltip: true } },
+];
+
+const reviewCatColumns: DataTableColumns = [
+  { title: "分类", key: "category", width: 120 },
+  { title: "笔数", key: "count", width: 72 },
+  { title: "合计PnL", key: "total_pnl", width: 100 },
+];
+
+const reviewNotesColumns: DataTableColumns = [
+  { title: "备注摘要", key: "notes", ellipsis: { tooltip: true } },
+  { title: "次数", key: "count", width: 64 },
+];
+
+const reviewStratColumns: DataTableColumns = [
+  { title: "策略", key: "strategy", width: 140, ellipsis: { tooltip: true } },
+  { title: "胜率%", key: "win_rate_pct", width: 72 },
+  { title: "PnL", key: "total_pnl", width: 100 },
+  { title: "笔数", key: "closes", width: 56 },
 ];
 
 const growthDeltaRows = computed(() => {
@@ -399,6 +425,101 @@ const marketContextRows = computed(() => {
         </p>
       </n-card>
 
+      <n-card title="Turbo 复盘（trade_reviews）">
+        <p class="hint-text">
+          平仓后写入表 <code>trading_web.trade_reviews</code>；以下按策略前缀
+          <code>turbo</code> 前缀聚合（各绑定合约的 <code>turbo:…</code> 策略键），与 journal 统计可对照。
+        </p>
+        <n-grid :cols="2" :x-gap="16" responsive="screen">
+          <n-gi>
+            <n-card title="近 24 小时" size="small" embedded>
+              <template v-if="review24h">
+                <n-alert v-if="review24h.hint_if_empty" type="info" :title="review24h.hint_if_empty" />
+                <n-space v-else vertical>
+                  <div class="review-line">
+                    笔数 {{ review24h.closes }} · 胜 {{ review24h.wins }} / 负 {{ review24h.losses }}
+                    <span v-if="review24h.breakeven"> · 平 {{ review24h.breakeven }}</span>
+                  </div>
+                  <div class="review-line">
+                    胜率
+                    {{
+                      review24h.win_rate_pct != null ? `${review24h.win_rate_pct}%` : "—"
+                    }}
+                    · 均盈亏 {{ review24h.avg_pnl_usdt != null ? review24h.avg_pnl_usdt : "—" }} · 最大连续亏
+                    {{ review24h.max_consecutive_losses }} · 合计 PnL {{ review24h.total_pnl_usdt }}
+                  </div>
+                  <p v-if="review24h.per_strategy?.length" class="hint-text mt-sm">分策略</p>
+                  <n-data-table
+                    v-if="review24h.per_strategy?.length"
+                    :columns="reviewStratColumns"
+                    :data="review24h.per_strategy"
+                    :bordered="false"
+                    size="small"
+                  />
+                  <p class="hint-text mt-sm">loss_category</p>
+                  <n-data-table
+                    :columns="reviewCatColumns"
+                    :data="review24h.loss_category_breakdown"
+                    :bordered="false"
+                    size="small"
+                  />
+                  <p class="hint-text mt-sm">notes 高频（节选）</p>
+                  <n-data-table
+                    :columns="reviewNotesColumns"
+                    :data="review24h.notes_top"
+                    :bordered="false"
+                    size="small"
+                  />
+                </n-space>
+              </template>
+              <p v-else class="hint-text">加载失败或未返回数据。</p>
+            </n-card>
+          </n-gi>
+          <n-gi>
+            <n-card title="近 7 天" size="small" embedded>
+              <template v-if="review7d">
+                <n-alert v-if="review7d.hint_if_empty" type="info" :title="review7d.hint_if_empty" />
+                <n-space v-else vertical>
+                  <div class="review-line">
+                    笔数 {{ review7d.closes }} · 胜 {{ review7d.wins }} / 负 {{ review7d.losses }}
+                    <span v-if="review7d.breakeven"> · 平 {{ review7d.breakeven }}</span>
+                  </div>
+                  <div class="review-line">
+                    胜率
+                    {{ review7d.win_rate_pct != null ? `${review7d.win_rate_pct}%` : "—" }}
+                    · 均盈亏 {{ review7d.avg_pnl_usdt != null ? review7d.avg_pnl_usdt : "—" }} · 最大连续亏
+                    {{ review7d.max_consecutive_losses }} · 合计 PnL {{ review7d.total_pnl_usdt }}
+                  </div>
+                  <p v-if="review7d.per_strategy?.length" class="hint-text mt-sm">分策略</p>
+                  <n-data-table
+                    v-if="review7d.per_strategy?.length"
+                    :columns="reviewStratColumns"
+                    :data="review7d.per_strategy"
+                    :bordered="false"
+                    size="small"
+                  />
+                  <p class="hint-text mt-sm">loss_category</p>
+                  <n-data-table
+                    :columns="reviewCatColumns"
+                    :data="review7d.loss_category_breakdown"
+                    :bordered="false"
+                    size="small"
+                  />
+                  <p class="hint-text mt-sm">notes 高频（节选）</p>
+                  <n-data-table
+                    :columns="reviewNotesColumns"
+                    :data="review7d.notes_top"
+                    :bordered="false"
+                    size="small"
+                  />
+                </n-space>
+              </template>
+              <p v-else class="hint-text">加载失败或未返回数据。</p>
+            </n-card>
+          </n-gi>
+        </n-grid>
+      </n-card>
+
       <n-card title="策略绩效快照（PostgreSQL · 机器人定时写入）">
         <p class="hint-text">
           表 <code>strategy_metric_snapshots</code>：每策略按 24h / 7d 窗口聚合平仓笔数、胜率、PnL，并附带当时成长增量，便于回测与学习。
@@ -478,5 +599,10 @@ const marketContextRows = computed(() => {
 }
 .mt-sm {
   margin-top: 12px;
+}
+.review-line {
+  font-size: 13px;
+  color: var(--n-text-color-2);
+  line-height: 1.5;
 }
 </style>

@@ -28,10 +28,9 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        from dotenv import load_dotenv
+        from config.env_bootstrap import load_project_dotenv
 
-        load_dotenv(os.path.join(_ROOT, "web", ".env"))
-        load_dotenv(os.path.join(_ROOT, ".env"))
+        load_project_dotenv()
     except ImportError:
         pass
 

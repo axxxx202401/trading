@@ -381,7 +381,10 @@ def generate_tp_plan(
 
     # --- 4a. DCA 补仓感知：SL 必须在所有 DCA 触发点之外 ---
     if dca_max_adds > 0 and dca_trigger_atr_mult > 0:
-        dca_depth_atr = (dca_max_adds + 1) * dca_trigger_atr_mult + 0.5
+        # 高噪音/低趋势环境扩大 DCA 地板，避免应当容错时被提前扫损
+        noise_factor = 1.2 if atr_pct > 0.012 else 1.0
+        trend_factor = 1.15 if (adx_val is not None and adx_val < 18) else 1.0
+        dca_depth_atr = (dca_max_adds + 1) * dca_trigger_atr_mult * noise_factor * trend_factor + 0.5
         if sl_mult < dca_depth_atr:
             logger.info(
                 "[DynamicTP] %s SL×%.3f 低于 DCA 地板 %.3f (DCA %d次 trigger×%.2f)，已抬升",

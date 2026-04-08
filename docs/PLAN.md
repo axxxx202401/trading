@@ -252,7 +252,7 @@
 |------|------|
 | **计划价格** | `PositionSizer` 按 ATR 与 `tp_ratio` 计算 `stop_loss_price`、`take_profit_price` |
 | **交易所** | 开仓后 `OrderExecutor._place_stop_orders` 尝试下 STOP_MARKET / TAKE_PROFIT_MARKET；**测试网可能对部分组合返回 400**，需以日志为准 |
-| **程序内** | `StopLossManager` + `PositionMonitor` 按价格与 ATR **持续检查**止损、分批止盈、移动止损、超时平仓；**即使交易所挂单失败，仍有软件风控** |
+| **程序内** | `StopLossManager` + `PositionMonitor` 按价格与 ATR **持续检查**止损、分批止盈、移动止损；**即使交易所挂单失败，仍有软件风控**（已不再按持仓时长强制平仓） |
 
 **结论**：逻辑上每笔开仓都对应**计算好的止损与止盈（及分批规则）**；交易所侧挂单为**尽力而为**，实盘应核对订单列表；程序侧为**兜底**。
 

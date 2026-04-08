@@ -20,7 +20,7 @@ const menuOptions: MenuOption[] = [
   { label: () => h(RouterLink, { to: "/" }, { default: () => "概览" }), key: "/" },
   { label: () => h(RouterLink, { to: "/chart" }, { default: () => "K 线" }), key: "/chart" },
   { label: () => h(RouterLink, { to: "/stats" }, { default: () => "统计" }), key: "/stats" },
-  { label: () => h(RouterLink, { to: "/journal" }, { default: () => "流水" }), key: "/journal" },
+  { label: () => h(RouterLink, { to: "/journal" }, { default: () => "交易流水" }), key: "/journal" },
   { label: () => h(RouterLink, { to: "/trading" }, { default: () => "机器人" }), key: "/trading" },
   { label: () => h(RouterLink, { to: "/bot-control" }, { default: () => "控制中心" }), key: "/bot-control" },
   { label: () => h(RouterLink, { to: "/runtime" }, { default: () => "运行时" }), key: "/runtime" },

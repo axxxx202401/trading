@@ -4,11 +4,13 @@
 
 ## 1. 密钥与配置
 
+完整分层（`.env` 放什么、`config.yaml` 放什么、谁覆盖谁）见 [CONFIGURATION.md](CONFIGURATION.md)。
+
 | 项 | 位置 | 要求 |
 |----|------|------|
-| 币安 API | `binance/config.yaml`（或环境变量覆盖） | **勿**提交仓库；**勿**开启提现权限；测试网与主网密钥分开 |
-| Web / 数据库 | `web/.env` | `WEB_PANEL_SECRET`、`DATABASE_URL` 等仅本机或受控环境（**变量清单见下文 §1.1**） |
-| Telegram | `binance/config.yaml` 的 `telegram` 段 | Bot token 等同密码，勿截图进公开渠道 |
+| 币安 API | `binance/config.yaml` 与/或 `BINANCE_*` 环境变量（`.env`） | **勿**提交仓库；**勿**开启提现权限；测试网与主网密钥分开 |
+| Web / 数据库 | `web/.env`、项目根 `.env` | `WEB_PANEL_SECRET`、`DATABASE_URL` 等仅本机或受控环境（**变量清单见下文 §1.1**） |
+| Telegram | `binance/config.yaml` 的 `telegram` 段；**或**仅用 `web/.env` / 根 `.env` 中 `TELEGRAM_*`、`TELEGRAM_ALERTS_*`（见 [CONFIGURATION.md](CONFIGURATION.md)） | Bot token 等同密码，勿截图进公开渠道 |
 
 将 `config.yaml`、`web/.env`、`*.pem` 等列入 `.gitignore`（若尚未忽略，请本地补充）。
 

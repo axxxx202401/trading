@@ -10,6 +10,7 @@ from web.services.stats_service import (
     reason_breakdown,
     symbol_breakdown,
 )
+from web.services.trade_review_stats import trade_review_window_stats
 
 router = APIRouter(prefix="/stats", tags=["stats"])
 
@@ -49,3 +50,24 @@ def symbols(
     days: int = Query(45, ge=1, le=365),
 ):
     return {"items": symbol_breakdown(db, days), "days": days}
+
+
+@router.get("/trade-reviews")
+def trade_reviews(
+    _: str = Depends(require_token),
+    db: Session = Depends(get_db_session),
+    hours: int = Query(24, ge=1, le=8760, description="统计最近若干小时（UTC）内的 trade_reviews"),
+    strategy_prefix: str = Query(
+        "turbo",
+        min_length=1,
+        max_length=32,
+        description="策略名前缀匹配，如 turbo 对应各 turbo:合约",
+    ),
+    symbol: str | None = Query(
+        None,
+        max_length=32,
+        description="可选：仅该合约（如 ETHUSDT）",
+    ),
+):
+    """复盘表聚合：胜率、均盈亏、最大连续亏损、loss_category / notes 分布（数据源：trading_web.trade_reviews）。"""
+    return trade_review_window_stats(db, hours, strategy_prefix, symbol)

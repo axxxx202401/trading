@@ -462,8 +462,9 @@ def telegram_command_loop(
                 if chat_body is not None:
                     if not getattr(notifier, "llm_chat_enabled", False):
                         notifier.send_long(
-                            "模型对话未启用。请在 binance/config.yaml 的 telegram 下设置 "
-                            "llm_chat_enabled: true（需 oMLX 与 web/.env 数据库等依赖）"
+                            "模型对话未启用。请在 web/.env 设置 TELEGRAM_LLM_CHAT_ENABLED=true，"
+                            "或在 binance/config.yaml 的 telegram 下设置 llm_chat_enabled: true"
+                            "（需 oMLX 与 DATABASE_URL 等依赖）"
                         )
                         continue
                     if not str(chat_body).strip():

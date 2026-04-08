@@ -6,7 +6,7 @@
 
 | 用途 | 安装 |
 |------|------|
-| 交易程序（已有） | `/Volumes/TRANSCEND/works/objects/py/trading/requirements.txt` |
+| 交易程序（已有） | `requirements-web.txt` 或根目录 `requirements.txt`（已 `-r requirements-web.txt`） |
 | LoRA 训练 | `pip install "mlx-lm[train]"`（建议在独立 venv 中安装，避免与运行中的 bot 冲突） |
 | 推理服务 | [oMLX](https://omlx.ai/)（本机 API，兼容 OpenAI） |
 

@@ -9,7 +9,7 @@
 | 层级 | 组件 | 作用 |
 |------|------|------|
 | 交易所 | `OrderExecutor` / `place_stop_loss` 等 → `STOP_MARKET`、`TAKE_PROFIT_MARKET` 等 | 触发后由交易所撮合；测试网可能对部分组合返回 **400**，以日志为准 |
-| 程序内 | `StopLossManager` + `PositionMonitor.check_positions` | 按标记价与 ATR 逻辑检查；可触发 `close_position`，理由如「止损触发」「移动止损触发」「超时平仓」 |
+| 程序内 | `StopLossManager` + `PositionMonitor.check_positions` | 按标记价与 ATR 逻辑检查；可触发 `close_position`，理由如「止损触发」「移动止损触发」 |
 
 **结论**：逻辑上每笔开仓都计算了止损/止盈；**交易所挂单为尽力而为**，`PositionMonitor` 为**兜底**。
 
@@ -30,7 +30,7 @@
 |--------|------|
 | `止损触发` | 程序内 `StopLossManager` 判定触发并平仓 |
 | `移动止损` | 保本或移动止损逻辑 |
-| `超时` / `timeout` | `max_hold_minutes` 等 |
+| `超时` / `timeout` | **历史流水**：旧版引擎曾支持按 `max_hold_minutes` 强平，**当前已移除**；复盘若见此类 reason 为历史记录 |
 | `place_stop` / `STOP_MARKET` | 交易所侧下单尝试 |
 | `行情流断开` | WebSocket；见 `telegram.alerts` 可选告警 |
 | `[周期快照]` | `log_exchange_snapshot` 持仓与挂单 |

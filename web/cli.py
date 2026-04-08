@@ -3,6 +3,10 @@ from __future__ import annotations
 
 
 def run_web() -> None:
+    from config.env_bootstrap import load_project_dotenv
+
+    load_project_dotenv()
+
     import uvicorn
 
     from web.settings import get_settings

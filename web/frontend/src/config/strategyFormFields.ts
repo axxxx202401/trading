@@ -62,7 +62,7 @@ export const STRATEGY_FIELD_GROUPS: StrategyFieldGroup[] = [
       F("max_positions", "最大同时持仓品种数", "int", { min: 0 }),
       F("max_total_allocation", "最大资金占用比例", "float", { step: 0.01, min: 0, max: 1 }),
       F("max_daily_trades", "每日最大开仓次数", "int", { min: 0 }),
-      F("max_hold_minutes", "最长持仓 (分钟，空=不限制)", "opt_int", { min: 0 }),
+      F("max_hold_minutes", "最长持仓 [已废弃，引擎不生效]", "opt_int", { min: 0 }),
       F("daily_loss_limit", "日亏损上限 (占本金比例)", "float", { step: 0.01, min: 0 }),
       F("max_daily_loss_usdt", "日亏损上限 (USDT)", "float", { step: 1, min: 0 }),
       F("max_consecutive_losses", "连亏笔数触发冷静", "int", { min: 0 }),

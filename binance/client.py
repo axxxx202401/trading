@@ -470,9 +470,10 @@ class BinanceClient:
         else:
             if quantity is not None:
                 params["quantity"] = format_quantity(quantity, prec["qty"])
-            # 勿传 reduceOnly：与市价平仓 market_close_* 相同，币安对 algoOrder 也会报 -1106
-            # 「Parameter reduceonly sent when not required」（尤其双向持仓 + 部分止盈时）。
-            # 减仓意图已由 side + positionSide + quantity 表达。
+                # 部分止盈/止损：名义价值若 < 约 100 USDT，不传 reduceOnly 会报 -4164
+                # （Order's notional must be no smaller than 100 unless reduce only）。
+                # 与旧版 /fapi/v1/order 不同，algo 条件单此处需显式只减仓。
+                params["reduceOnly"] = "true"
         result = self._post("/fapi/v1/algoOrder", params=params)
         logger.info(
             "条件单已提交(algo): %s %s %s trigger=%s algoId=%s",
@@ -517,8 +518,8 @@ class BinanceClient:
         挂止盈市价触发单（Algo API）。
 
         - close_position=True：与网页「市价止盈 + 全部平仓」一致，无数量字段。
-        - close_position=False + quantity：部分止盈（如平 50%），
-          界面上会显示数量，易被误认为「做空挂单」，实为只减仓（不传 reduceOnly，避免 -1106）。
+        - close_position=False + quantity：部分止盈（如平 50%），algo 接口会带 reduceOnly，
+          以满足小额名义下的最小门槛（避免 -4164）。
         """
         return self.place_algo_conditional_order(
             symbol,
@@ -570,7 +571,7 @@ class BinanceClient:
 
         tp_full_close=True：止盈与网页「市价止盈 + 全部平仓」一致（closePosition），
         避免部分减仓单在界面上被误解为「委托做空」。
-        tp_full_close=False：按 tp_quantity 做部分止盈（algo 接口不传 reduceOnly，见 place_algo_conditional_order）。
+        tp_full_close=False：按 tp_quantity 做部分止盈（algo 接口带 reduceOnly，见 place_algo_conditional_order）。
         """
         prec = get_precision(symbol)
         close_side = "SELL" if direction == "LONG" else "BUY"

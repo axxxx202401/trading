@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
+from config.telegram_env import telegram_block_from_env
 from web.models import TradingRuntimeSettings
 
 logger = logging.getLogger(__name__)
@@ -117,8 +118,11 @@ def get_merged_config(session: Session, yaml_path: str) -> dict[str, Any]:
             db.get("llm_adaptive") or {},
         ),
         "telegram": _deep_merge(
-            _load_yaml_telegram_block(yaml_path),
-            db.get("telegram") if isinstance(db.get("telegram"), dict) else {},
+            _deep_merge(
+                _load_yaml_telegram_block(yaml_path),
+                db.get("telegram") if isinstance(db.get("telegram"), dict) else {},
+            ),
+            telegram_block_from_env(),
         ),
     }
     # 允许顶层键直接存在 DB.config

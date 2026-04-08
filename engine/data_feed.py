@@ -128,7 +128,12 @@ class DataFeed:
         # _market_client：结构/情绪/费率等；测试网时可指向主网公开 REST
         self._market_client = market_client or client
         self.ws = ws
-        self.symbols = symbols or ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+        if not symbols:
+            raise ValueError(
+                "DataFeed 必须传入非空 symbols，禁止隐式默认合约；"
+                "合约应来自 config / symbol_strategy_bindings 合并后的 universe。"
+            )
+        self.symbols = list(symbols)
         self.intervals = intervals or ["4h", "1h"]
 
         self.buffers: dict[str, KlineBuffer] = {}

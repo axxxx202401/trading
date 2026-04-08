@@ -63,6 +63,12 @@ class MultiStrategyBot:
         self.config = config
         self.profiles = profiles
         self._all_symbols = symbols_universe(profiles)
+        if not self._all_symbols:
+            raise ValueError(
+                "未解析到任何交易合约（profiles 中均无有效 symbols/bind_symbol）。"
+                "请配置 PostgreSQL symbol_strategy_bindings，或在 config.yaml 中显式填写 "
+                "symbol_strategies / strategies.*.symbols。"
+            )
         self._running = False
         self._embedded = False
         self._telegram_cmd_stop = threading.Event()

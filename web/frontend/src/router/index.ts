@@ -6,7 +6,7 @@ const router = createRouter({
     { path: "/", name: "home", component: () => import("../views/Dashboard.vue"), meta: { title: "概览" } },
     { path: "/chart", name: "chart", component: () => import("../views/Chart.vue"), meta: { title: "K 线" } },
     { path: "/stats", name: "stats", component: () => import("../views/Stats.vue"), meta: { title: "统计" } },
-    { path: "/journal", name: "journal", component: () => import("../views/Journal.vue"), meta: { title: "流水" } },
+    { path: "/journal", name: "journal", component: () => import("../views/Journal.vue"), meta: { title: "交易流水" } },
     { path: "/trading", name: "trading", component: () => import("../views/Trading.vue"), meta: { title: "机器人" } },
     {
       path: "/bot-control",

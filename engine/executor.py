@@ -323,6 +323,7 @@ class OrderExecutor:
         *,
         sl_atr_mult: float | None = None,
         tp_ratio: float | None = None,
+        action_kind: str = "dca",
     ) -> bool:
         """
         同向补仓：市价加仑 → 按新均价重算 SL/TP → 重挂条件单。
@@ -429,8 +430,15 @@ class OrderExecutor:
                 return False
 
             info["plan"] = new_plan
-            info["averaging_count"] = info.get("averaging_count", 0) + 1
-            info["last_averaging_ts"] = time.time()
+            now_ts = time.time()
+            if action_kind == "scale_in":
+                info["scale_in_count"] = info.get("scale_in_count", 0) + 1
+                info["last_scale_in_ts"] = now_ts
+                nth = info["scale_in_count"]
+            else:
+                info["averaging_count"] = info.get("averaging_count", 0) + 1
+                info["last_averaging_ts"] = now_ts
+                nth = info["averaging_count"]
 
             self.sizer.replace_position_margin(pk, new_plan.margin_required)
 
@@ -453,15 +461,17 @@ class OrderExecutor:
 
             j = self._journal()
             if j:
+                event_name = "SCALE_IN" if action_kind == "scale_in" else "DCA_IN"
+                action_desc = "顺势加仓" if action_kind == "scale_in" else "亏损补仓"
                 j.append(
                     strategy_name or self._strategy_for(pk),
                     symbol,
                     plan.direction,
-                    "SCALE_IN",
+                    event_name,
                     add_qty,
                     None,
-                    "补仓加仓",
-                    f"第{info['averaging_count']}次 新均价≈{new_entry:.4f}",
+                    action_desc,
+                    f"第{nth}次 新均价≈{new_entry:.4f}",
                 )
 
             leg_line = ""
@@ -471,11 +481,12 @@ class OrderExecutor:
                 )
             self._tg_event(
                 "scale_in",
-                "【补仓】\n"
+                ("【加仓】\n" if action_kind == "scale_in" else "【补仓】\n")
+                +
                 f"{symbol} {plan.direction} +qty={add_qty:.6f} 新均价≈{new_entry:.2f}\n"
                 f"{leg_line}"
                 f"SL={new_plan.stop_loss_price} TP_主={new_plan.take_profit_price}\n"
-                f"第 {info['averaging_count']} 次补仓",
+                f"第 {nth} 次{'加仓' if action_kind == 'scale_in' else '补仓'}",
             )
 
             return True

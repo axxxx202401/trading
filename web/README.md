@@ -6,7 +6,7 @@
   ```bash
   /path/to/python3 -m pip install -r /Volumes/TRANSCEND/works/objects/py/trading/requirements-web.txt
   ```
-  若只装了 `requirements.txt` 而未装 `requirements-web.txt`，会出现 `ModuleNotFoundError: No module named 'ruamel'`。
+  根目录 `requirements.txt` 已包含 `requirements-web.txt`；若曾只装过旧版「极简」依赖，请重装 `requirements-web.txt` 或 `requirements-dev.txt`。
 - PostgreSQL：创建数据库（如 `trading`），连接串写入环境变量 `DATABASE_URL`
 - Redis（可选）：`REDIS_URL`；不配则 Session 用进程内内存
 - 前端构建：`cd frontend && npm install && npm run build`

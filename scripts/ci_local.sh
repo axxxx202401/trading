@@ -7,6 +7,9 @@ cd "${ROOT}"
 echo "==> check_env.py"
 python3 "${ROOT}/scripts/check_env.py" || true
 
+echo "==> ruff"
+python3 -m ruff check "${ROOT}"
+
 echo "==> pytest"
 if [[ -d "${ROOT}/tests" ]]; then
   python3 -m pytest "${ROOT}/tests" -q
@@ -14,8 +17,10 @@ else
   echo "(无 tests/ 目录，跳过)"
 fi
 
-echo "==> frontend build"
+echo "==> frontend lint, typecheck & build"
 cd "${ROOT}/web/frontend"
+npm run lint:check
+npm run typecheck
 npm run build
 
 echo "==> ci_local 完成"

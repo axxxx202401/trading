@@ -14,7 +14,7 @@ pip install -r requirements-web.txt
 # 若还要 pytest / ruff：pip install -r requirements-dev.txt
 ```
 
-仅跑交易核心、不跑 Web 时可只装 `requirements.txt`（一般仍推荐直接装 `requirements-web.txt`）。
+根目录 `requirements.txt` 已 `-r requirements-web.txt`；开发/CI 推荐 `requirements-dev.txt`。
 
 ## 2. 配置
 

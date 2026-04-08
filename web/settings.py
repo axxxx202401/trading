@@ -1,4 +1,4 @@
-"""Web 控制台环境配置（与交易主程序分离进程）。"""
+"""Web 控制台环境配置（与交易主程序同进程时常驻时与机器人共用 ``DATABASE_URL`` 等）。"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,18 +6,19 @@ from pathlib import Path
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# 固定读 web 目录下的 .env，避免从项目根启动 uvicorn 时 cwd 不同而读不到配置、落回默认 postgres 账号
-_WEB_ENV = Path(__file__).resolve().parent / ".env"
+_TRADING_ROOT = Path(__file__).resolve().parent.parent
+# 先 web/.env 再根 .env，后者覆盖同名键（与 ``config.env_bootstrap.load_project_dotenv`` 一致）
+_WEB_ENV_FILES = (_TRADING_ROOT / "web" / ".env", _TRADING_ROOT / ".env")
 
 
 class WebSettings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=_WEB_ENV,
+        env_file=_WEB_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    trading_root: Path = Path(__file__).resolve().parent.parent
+    trading_root: Path = _TRADING_ROOT
     database_url: str = "postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/trading"
     redis_url: str | None = "redis://127.0.0.1:6379/0"
     web_panel_secret: str = "change-me-in-production"

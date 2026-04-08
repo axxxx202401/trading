@@ -86,7 +86,7 @@
 |------|------|
 | `data_feed.py` | 可配置 symbols/intervals；**`fetch_premium_and_funding_trend`**；`get_basis_pct` / `get_funding_trend` |
 | `executor.py` | 市价/限价 GTX 开仓；`_place_stop_orders`；`TradeJournal`；部分平仓估算 PnL 并记账 |
-| `monitor.py` | 止损/止盈/超时；`print_status` → **logger.info**；平仓释放 coordinator |
+| `monitor.py` | 止损/止盈/移动止损；`print_status` → **logger.info**；平仓释放 coordinator |
 | `trade_journal.py` / `trade_journal_pg.py` | 流水主存 PostgreSQL；可选 CSV 备份 |
 | `account_reporter.py` | 当日 UTC `income` 费后汇总，主循环定时调用 |
 | `exchange_snapshot.py` | 全账户持仓 + 全挂单快照 |

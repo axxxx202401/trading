@@ -6,8 +6,10 @@
 - 网络可访问币安 REST / WebSocket（正式网或测试网）
 
 ```bash
-pip install -r /Volumes/TRANSCEND/works/objects/py/trading/requirements.txt
+pip install -r /Volumes/TRANSCEND/works/objects/py/trading/requirements-dev.txt
 ```
+
+（与 CI 一致；若仅运行不需 pytest/ruff，可改用 `requirements-web.txt`。配置分层见 [CONFIGURATION.md](CONFIGURATION.md)。）
 
 可选 LLM 训练链：
 
@@ -18,6 +20,8 @@ pip install -r /Volumes/TRANSCEND/works/objects/py/trading/requirements-llm.txt
 ---
 
 ## 2. 配置文件
+
+**`.env` 与 `config.yaml` 谁管什么**：见 [CONFIGURATION.md](CONFIGURATION.md)。
 
 主配置路径（程序默认查找）：
 

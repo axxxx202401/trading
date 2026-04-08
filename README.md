@@ -41,9 +41,8 @@ trading/
 
 ```bash
 cd /path/to/trading
-pip install -r requirements.txt
-pip install -r requirements-web.txt
-# 复制并编辑 binance/config.yaml、web/.env（API 勿提交仓库）
+pip install -r requirements-dev.txt
+# 复制并编辑 binance/config.yaml、web/.env（密钥勿提交仓库；分层见 docs/CONFIGURATION.md）
 bash scripts/start_web.sh
 ```
 
@@ -51,11 +50,12 @@ bash scripts/start_web.sh
 
 ## 依赖
 
-- `requirements.txt`：核心运行
-- `requirements-web.txt`：Web 控制台
-- `requirements-dev.txt`：开发（`pytest`、`ruff`）。在项目根执行：  
-  `pytest`；`ruff check .`（见 `pyproject.toml`：E/F/I/W + UP，已排除 `.claude/`、前端 `node_modules` 等）
+- `requirements.txt`：`-r requirements-web.txt`（与默认启动方式一致）
+- `requirements-web.txt`：Web 控制台 + 机器人同进程依赖
+- `requirements-dev.txt`：开发（含 `requirements-web` + `pytest`、`ruff`）；**与 CI 一致**，推荐本地与 CI 均用此文件安装  
 - `requirements-llm.txt`：本地 LoRA / 训练（可选）
+
+配置分层说明见 [docs/CONFIGURATION.md](docs/CONFIGURATION.md)。
 
 ## 许可证
 

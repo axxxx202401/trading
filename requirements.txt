@@ -1,7 +1,2 @@
-requests>=2.31.0
-websocket-client>=1.6.0
-python-dotenv>=1.0.0
-pyyaml>=6.0
-ruamel.yaml>=0.18.0
-sqlalchemy>=2.0.0
-psycopg2-binary>=2.9.0
+# 与 Web/机器人同进程运行时一致；开发/CI 请用 requirements-dev.txt
+-r requirements-web.txt

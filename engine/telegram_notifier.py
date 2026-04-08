@@ -1,12 +1,14 @@
 """
 Telegram 成交通知（Bot API sendMessage）
 
-配置见 binance/config.yaml 中 `telegram` 段，或环境变量：
-  TELEGRAM_BOT_TOKEN  TELEGRAM_CHAT_ID  TELEGRAM_ENABLED=true
-  TELEGRAM_COMMANDS_ENABLED=true   # 与 commands_enabled 等价，主程序内 Telegram 指令
+配置优先读环境变量，缺省再读 binance/config.yaml 中 ``telegram`` 段（运行时合并见 ``config/telegram_env.py``）：
 
-可选 `telegram.notify`：按事件类型开关（未列出的类型默认开启）。
-可选 `telegram.llm_chat_enabled`：非指令文字直接送模型对话（与 Web 助手同源）；指令优先。
+- ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_CHAT_ID``
+- ``TELEGRAM_ENABLED`` / ``TELEGRAM_COMMANDS_ENABLED`` / ``TELEGRAM_LLM_CHAT_ENABLED``
+- ``TELEGRAM_NOTIFY_JSON``：JSON 对象，等价 ``telegram.notify`` 事件开关
+
+可选 ``telegram.notify``：按事件类型开关（未列出的类型默认开启）。
+可选 ``telegram.llm_chat_enabled``（YAML）或 ``TELEGRAM_LLM_CHAT_ENABLED``：非指令文字送模型对话；指令优先。
 可选 `telegram.llm_chat_freeform`：已废弃（保留字段兼容旧配置，不再读取）。
 可选 `llm.telegram_digest_enabled`：对通知追加一行本地 oMLX 摘要（见 llm/telegram_digest.py）。
 """
@@ -180,6 +182,10 @@ def load_telegram_notifier(config_path: str | None = None) -> TelegramNotifier:
     llm_chat = False
     llm_free = False
 
+    _llm_raw = os.getenv("TELEGRAM_LLM_CHAT_ENABLED")
+    if _llm_raw is not None and str(_llm_raw).strip() != "":
+        llm_chat = str(_llm_raw).strip().lower() in ("1", "true", "yes", "on")
+
     if config_path and os.path.isfile(config_path):
         try:
             with open(config_path, encoding="utf-8") as f:
@@ -192,7 +198,8 @@ def load_telegram_notifier(config_path: str | None = None) -> TelegramNotifier:
             raw_notify = tg.get("notify")
             if isinstance(raw_notify, dict):
                 notify = dict(raw_notify)
-            llm_chat = bool(tg.get("llm_chat_enabled", False))
+            if _llm_raw is None or str(_llm_raw).strip() == "":
+                llm_chat = bool(tg.get("llm_chat_enabled", False))
             llm_free = bool(tg.get("llm_chat_freeform", False))
         except Exception as e:
             logger.debug("读取 Telegram 配置失败: %s", e)

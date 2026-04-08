@@ -14,11 +14,9 @@ import sys
 
 # 使机器人进程能读取 DATABASE_URL 等（流水/LoRA 样本写 PG）；未安装 dotenv 时忽略。
 try:
-    from dotenv import load_dotenv
+    from config.env_bootstrap import load_project_dotenv
 
-    _proj = os.path.dirname(os.path.abspath(__file__))
-    load_dotenv(os.path.join(_proj, "web", ".env"))
-    load_dotenv(os.path.join(_proj, ".env"))
+    load_project_dotenv()
 except ImportError:
     pass
 
@@ -33,7 +31,7 @@ def _check_core_dependencies() -> None:
             "错误: 未安装 Python 依赖（例如 requests）。\n"
             f"请在项目根激活 venv 后执行:\n"
             f"  pip install -r {os.path.join(root, 'requirements-web.txt')}\n"
-            "开发环境可改用: pip install -r requirements-dev.txt\n",
+            "开发/CI 推荐: pip install -r requirements-dev.txt\n",
             file=sys.stderr,
         )
         raise SystemExit(1) from None

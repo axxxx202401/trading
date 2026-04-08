@@ -64,12 +64,10 @@ def main() -> int:
         _fail(f"建议创建 {env_web}（见 web/.env.example）")
         code = 1
 
-    # 加载根目录与 web .env 到 os.environ（与 main 一致）
     try:
-        from dotenv import load_dotenv
+        from config.env_bootstrap import load_project_dotenv
 
-        load_dotenv(env_web)
-        load_dotenv(ROOT / ".env")
+        load_project_dotenv()
     except ImportError:
         pass
 

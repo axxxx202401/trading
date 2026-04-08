@@ -196,7 +196,7 @@ web/
 └── alembic/
 ```
 
-依赖文件：`/Volumes/TRANSCEND/works/objects/py/trading/requirements-web.txt`（与 `requirements.txt` 分离）。
+依赖文件：`requirements-web.txt`；根目录 `requirements.txt` 已 `-r requirements-web.txt`。开发/CI 推荐 `requirements-dev.txt`。
 
 ---
 

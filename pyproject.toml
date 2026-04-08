@@ -17,7 +17,7 @@ addopts = "-q"
 [tool.ruff]
 target-version = "py310"
 line-length = 100
-src = ["backtest", "binance", "engine", "indicators", "llm", "risk", "strategy", "web", "tests"]
+src = ["backtest", "binance", "config", "engine", "indicators", "llm", "risk", "strategy", "web", "tests"]
 extend-exclude = [
   "web/frontend/node_modules",
   ".claude",
@@ -39,7 +39,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["backtest", "binance", "engine", "indicators", "llm", "risk", "strategy", "web"]
+known-first-party = ["backtest", "binance", "config", "engine", "indicators", "llm", "risk", "strategy", "web"]
 
 # sys.path 注入后再导入项目根包（脚本/示例惯例）
 [tool.ruff.lint.per-file-ignores]

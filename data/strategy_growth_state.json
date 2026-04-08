@@ -14,9 +14,9 @@
         "pnl": -0.556044
       },
       "turbo:SOLUSDT": {
-        "w": 1,
-        "l": 1,
-        "pnl": -1.813956
+        "w": 4,
+        "l": 3,
+        "pnl": -0.771813
       },
       "swing:BTCUSDT": {
         "w": 1,
@@ -25,7 +25,7 @@
       }
     }
   },
-  "updated_utc": "2026-04-08T01:54:31Z",
+  "updated_utc": "2026-04-08T06:02:57Z",
   "symbol_deltas": {
     "swing": {},
     "scalp": {},

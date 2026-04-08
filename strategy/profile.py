@@ -17,9 +17,6 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# 与 main.py 共用：未在策略里写 symbols 时默认扫描这些合约
-DEFAULT_TRADING_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
-
 
 @dataclass
 class TradingProfile:
@@ -31,7 +28,7 @@ class TradingProfile:
     confirm_interval: str = "1h"
 
     capital: float = 4000.0
-    # None 或空列表：使用 DEFAULT_TRADING_SYMBOLS；可只对某策略排除高波动品种（如 scalp 不做 BTC）
+    # 本策略扫描的合约白名单；None/空 表示未配置（引擎不得再静默填默认币对）
     symbols: list[str] | None = None
     # 非空时：本实例仅交易该合约（与顶层 symbol_strategies 联用）；协调器/流水用 strategy_key 区分实例
     bind_symbol: str | None = None
@@ -80,6 +77,7 @@ class TradingProfile:
     max_daily_trades: int = 10
     trailing_atr_mult: float = 1.0
 
+    # 历史字段：引擎已不再执行「超时强平」，仅保留以兼容旧 YAML/DB，加载后无效果。
     max_hold_minutes: int | None = None
 
     use_limit_entry: bool = True
@@ -143,6 +141,8 @@ class TradingProfile:
     smart_tp_close_fraction: float = 0.3
     # 信号反转且盈利时全止盈
     reverse_signal_close: bool = True
+    # 可选：反转全平的标价毛利硬下限（极少用）；None 表示由引擎按 ATR%/ADX/手续费动态计算
+    reverse_signal_min_profit_pct: float | None = None
 
     # 因子权重：None 使用 MultiFactorScorer 默认值；可在 DB params 中覆盖
     factor_weights: dict[str, float] | None = None
@@ -214,6 +214,7 @@ class TradingProfile:
                 "volume": {"vol_ma_period": 20},
                 "volatility": {"atr_period": 14},
             },
+            symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"],
         )
 
     @classmethod
@@ -241,7 +242,7 @@ class TradingProfile:
             max_total_allocation=0.26,
             max_daily_trades=8,
             trailing_atr_mult=1.0,
-            max_hold_minutes=360,
+            max_hold_minutes=None,
             limit_entry_timeout=45,
             min_order_notional_usdt=24.0,
             fee_assume_round_trip_pct=0.0012,
@@ -368,7 +369,12 @@ class TradingProfile:
         return self.name
 
     def __str__(self) -> str:
-        syms = self.symbols if self.symbols else DEFAULT_TRADING_SYMBOLS
+        if self.symbols:
+            syms = self.symbols
+        elif self.bind_symbol:
+            syms = [self.bind_symbol]
+        else:
+            syms = ["(未配置合约)"]
         tag = self.strategy_key
         return (
             f"[{tag}] {self.main_interval}/{self.confirm_interval} "
@@ -422,7 +428,7 @@ _OVERRIDABLE_FIELDS = {
     "scale_in_enabled", "scale_in_max_adds", "scale_in_min_profit_pct",
     "scale_in_qty_fraction", "scale_in_min_interval_sec",
     "smart_tp_min_profit_pct", "smart_tp_close_fraction",
-    "reverse_signal_close",
+    "reverse_signal_close", "reverse_signal_min_profit_pct",
 }
 
 _DICT_OVERRIDABLE_FIELDS = {"factor_weights", "indicator_params"}
@@ -498,13 +504,13 @@ def _scale_capital(profiles: list[TradingProfile], account_balance: float) -> No
 
 def _normalize_symbol_list(raw: Any) -> list[str]:
     if raw is None:
-        return list(DEFAULT_TRADING_SYMBOLS)
+        return []
     if isinstance(raw, str):
         raw = [raw]
     if not isinstance(raw, list):
-        return list(DEFAULT_TRADING_SYMBOLS)
+        return []
     out = [str(x).strip().upper() for x in raw if str(x).strip()]
-    return out if out else list(DEFAULT_TRADING_SYMBOLS)
+    return out
 
 
 def _load_legacy_strategies(cfg: dict[str, Any], account_balance: float) -> list[TradingProfile]:
@@ -579,13 +585,18 @@ def _load_per_symbol_strategies(cfg: dict[str, Any], account_balance: float) -> 
 
 
 def symbols_universe(profiles: list[TradingProfile]) -> list[str]:
-    """合并所有实例的交易合约（供 DataFeed / 初始化杠杆）。"""
+    """合并所有实例的交易合约（供 DataFeed / 初始化杠杆）；无静默默认币对。"""
     s: set[str] = set()
     for p in profiles:
         if p.symbols:
             s.update(p.symbols)
+        elif p.bind_symbol:
+            s.add(p.bind_symbol)
         else:
-            s.update(DEFAULT_TRADING_SYMBOLS)
+            logger.warning(
+                "策略 %s 未配置 symbols 且无 bind_symbol，不并入 universe",
+                p.name,
+            )
     return sorted(s)
 
 

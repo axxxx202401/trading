@@ -1,7 +1,7 @@
 """
 可选运维告警：Telegram 推送（与成交通知共用 bot，独立开关）。
 
-配置：``binance/config.yaml`` → ``telegram.alerts``（见 ``load_telegram_alerts_config``）。
+配置：``binance/config.yaml`` → ``telegram.alerts``；``TELEGRAM_ALERTS_*`` 环境变量覆盖 YAML（见 ``config/telegram_env.py``）。
 """
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from config.telegram_env import alerts_subdict_from_env
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +51,8 @@ def load_telegram_alerts_config(
     alerts_override: dict[str, Any] | None = None,
 ) -> TelegramAlertsConfig:
     """
-    从 ``config.yaml`` 的 ``telegram.alerts`` 读取；若提供 ``alerts_override``（如 PG 合并结果）
-    则浅层覆盖同名键。
+    从 ``config.yaml`` 的 ``telegram.alerts`` 读取；环境变量 ``TELEGRAM_ALERTS_*`` 覆盖 YAML；
+    若提供 ``alerts_override``（如 PG 合并结果）再浅层覆盖。
     """
     import os
 
@@ -67,6 +69,9 @@ def load_telegram_alerts_config(
                 base_raw = dict(r)
         except Exception as e:
             logger.debug("读取 telegram.alerts 失败: %s", e)
+    env_alerts = alerts_subdict_from_env()
+    if env_alerts:
+        base_raw = {**base_raw, **env_alerts}
     if isinstance(alerts_override, dict) and alerts_override:
         base_raw = {**base_raw, **alerts_override}
     if not base_raw:
@@ -77,12 +82,17 @@ def load_telegram_alerts_config(
 def load_telegram_alerts_config_merged(merged_telegram: dict | None) -> TelegramAlertsConfig:
     """
     从 ``get_merged_config()`` 得到的 ``telegram`` 子树读取 ``alerts``
-    （该子树已为 YAML 与 PostgreSQL 深度合并结果）。
+    （已含 YAML、DB 与 **环境变量** 合并结果）；再叠一层 ``TELEGRAM_ALERTS_*`` 以便单独调用时一致。
     """
     if not isinstance(merged_telegram, dict):
-        return TelegramAlertsConfig()
-    raw = merged_telegram.get("alerts")
-    if not isinstance(raw, dict) or not raw:
+        raw: dict[str, Any] = {}
+    else:
+        r = merged_telegram.get("alerts")
+        raw = dict(r) if isinstance(r, dict) else {}
+    env_alerts = alerts_subdict_from_env()
+    if env_alerts:
+        raw = {**raw, **env_alerts}
+    if not raw:
         return TelegramAlertsConfig()
     return _alerts_config_from_raw(raw)
 

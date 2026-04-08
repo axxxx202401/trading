@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -127,27 +126,6 @@ class PositionMonitor:
             else:
                 self._update_stop_order(symbol, state.stop_loss)
                 self._log_trade(pk, "TAKE_PROFIT_1", price)
-
-    def check_timeout(self, max_hold_minutes: int | None):
-        """检查持仓是否超时，超时则强制平仓"""
-        if max_hold_minutes is None:
-            return
-
-        now = time.time()
-        for pk in list(self.executor.active_position_keys):
-            info = self.executor._active_orders.get(pk)
-            if not info:
-                continue
-            hold_minutes = (now - info["open_time"]) / 60
-            if hold_minutes >= max_hold_minutes:
-                symbol = sym_from_key(pk)
-                logger.warning(
-                    "%s 持仓超时 %.0f分 (上限%d分)，强制平仓",
-                    pk, hold_minutes, max_hold_minutes,
-                )
-                self.executor.close_position(pk, reason=f"超时平仓({hold_minutes:.0f}分)")
-                self._log_trade(pk, "TIMEOUT", self.data_feed.get_current_price(symbol))
-                self._notify_closed(pk)
 
     def _update_stop_order(self, symbol: str, new_stop_price: float):
         """更新止损单到保本价"""

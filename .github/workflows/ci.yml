@@ -1,4 +1,4 @@
-# 与 scripts/ci_local.sh 对齐：pytest + 前端 build（无数据库、无币安密钥）
+# 与 scripts/ci_local.sh 对齐：ruff + pytest + 前端 lint + vue-tsc + build（无数据库、无币安密钥）
 name: CI
 
 on:
@@ -17,6 +17,8 @@ jobs:
           python-version: "3.12"
       - name: Install Python deps
         run: pip install -r requirements-dev.txt
+      - name: Ruff
+        run: python3 -m ruff check .
       - name: Pytest
         run: python3 -m pytest tests/ -q
 
@@ -29,6 +31,6 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: web/frontend/package-lock.json
-      - name: npm ci & build
+      - name: npm ci, lint, typecheck & build
         working-directory: web/frontend
-        run: npm ci && npm run build
+        run: npm ci && npm run lint:check && npm run typecheck && npm run build

@@ -45,6 +45,7 @@ def try_insert_trade_journal_row(
         from sqlalchemy import select
 
         from engine.journal_hash import trade_journal_row_hash
+        from strategy.trade_reviewer import persist_review, review_trade
         from web.database import SessionLocal
         from web.models import TradeJournalEvent
     except Exception as e:
@@ -70,21 +71,41 @@ def try_insert_trade_journal_row(
             return True
         t = _parse_ts(time_utc_iso)
         pnl = pnl_for_hash or None
-        sess.add(
-            TradeJournalEvent(
-                time_utc=t,
-                strategy=(strategy or "").strip() or "?",
-                symbol=(symbol or "").strip() or "?",
-                side=(side or "").strip() or "?",
-                event=(event or "").strip() or "?",
-                qty=(qty_str or "").strip() or "0",
-                pnl_usdt_est=pnl,
-                reason=(reason or "").strip(),
-                note=(note or "").strip(),
-                source_hash=h,
-            )
+        ev = TradeJournalEvent(
+            time_utc=t,
+            strategy=(strategy or "").strip() or "?",
+            symbol=(symbol or "").strip() or "?",
+            side=(side or "").strip() or "?",
+            event=(event or "").strip() or "?",
+            qty=(qty_str or "").strip() or "0",
+            pnl_usdt_est=pnl,
+            reason=(reason or "").strip(),
+            note=(note or "").strip(),
+            source_hash=h,
         )
+        sess.add(ev)
         sess.commit()
+
+        # 平仓事件写入复盘表（trade_reviews）用于胜率/回撤统计
+        try:
+            review = review_trade(
+                {
+                    "id": ev.id,
+                    "time_utc": ev.time_utc,
+                    "strategy": ev.strategy,
+                    "symbol": ev.symbol,
+                    "side": ev.side,
+                    "event": ev.event,
+                    "qty": ev.qty,
+                    "pnl_usdt_est": ev.pnl_usdt_est,
+                    "reason": ev.reason,
+                    "note": ev.note,
+                },
+            )
+            if review is not None:
+                persist_review(review)
+        except Exception:
+            logger.debug("写入 trade_reviews 失败（不影响主流程）", exc_info=True)
         return True
     except Exception as e:
         sess.rollback()
