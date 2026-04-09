@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "positions": {
+    "BTCUSDT:LONG": {
+      "averaging_count": 3,
+      "last_averaging_fill_price": 70911.72407,
+      "last_averaging_ts": 1775695589.879497
+    },
+    "ETHUSDT:SHORT": {
+      "averaging_count": 0,
+      "last_averaging_fill_price": 2173.06,
+      "last_averaging_ts": 1775698359.325139
+    }
+  },
+  "updated_utc": "2026-04-09T01:45:39Z"
+}
