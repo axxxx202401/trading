@@ -1,7 +1,7 @@
 """
 Telegram 成交通知（Bot API sendMessage）
 
-配置优先读环境变量，缺省再读 binance/config.yaml 中 ``telegram`` 段（运行时合并见 ``config/telegram_env.py``）：
+配置读环境变量；运行时与 PostgreSQL 合并见 ``config/telegram_env.py``、``runtime_settings_service``：
 
 - ``TELEGRAM_BOT_TOKEN`` / ``TELEGRAM_CHAT_ID``
 - ``TELEGRAM_ENABLED`` / ``TELEGRAM_COMMANDS_ENABLED`` / ``TELEGRAM_LLM_CHAT_ENABLED``
@@ -17,8 +17,6 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-
-import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -172,8 +170,9 @@ class TelegramNotifier:
         return ok
 
 
-def load_telegram_notifier(config_path: str | None = None) -> TelegramNotifier:
-    """从 config.yaml 与环境变量加载。"""
+def load_telegram_notifier(_config_path: str | None = None) -> TelegramNotifier:
+    """从环境变量加载（``_config_path`` 已废弃，保留以兼容旧调用）。"""
+    _ = _config_path
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     env_en = os.getenv("TELEGRAM_ENABLED", "").lower() in ("1", "true", "yes")
@@ -185,24 +184,6 @@ def load_telegram_notifier(config_path: str | None = None) -> TelegramNotifier:
     _llm_raw = os.getenv("TELEGRAM_LLM_CHAT_ENABLED")
     if _llm_raw is not None and str(_llm_raw).strip() != "":
         llm_chat = str(_llm_raw).strip().lower() in ("1", "true", "yes", "on")
-
-    if config_path and os.path.isfile(config_path):
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                cfg = yaml.safe_load(f) or {}
-            tg = cfg.get("telegram", {})
-            token = token or str(tg.get("bot_token", "") or "").strip()
-            chat = chat or str(tg.get("chat_id", "") or "").strip()
-            env_en = env_en or bool(tg.get("enabled", False))
-            cmd_en = cmd_en or bool(tg.get("commands_enabled", False))
-            raw_notify = tg.get("notify")
-            if isinstance(raw_notify, dict):
-                notify = dict(raw_notify)
-            if _llm_raw is None or str(_llm_raw).strip() == "":
-                llm_chat = bool(tg.get("llm_chat_enabled", False))
-            llm_free = bool(tg.get("llm_chat_freeform", False))
-        except Exception as e:
-            logger.debug("读取 Telegram 配置失败: %s", e)
 
     return TelegramNotifier(
         bot_token=token,

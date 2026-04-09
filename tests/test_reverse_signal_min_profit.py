@@ -40,6 +40,8 @@ def _ctx(
         hold_seconds=60.0,
         last_scale_in_ts=0.0,
         last_averaging_ts=0.0,
+        last_averaging_fill_price=None,
+        base_qty=1.0,
     )
 
 

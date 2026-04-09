@@ -1,7 +1,7 @@
 """
 Telegram 与交易助手同源：oMLX + function calling（账户/流水/币安行情/联网搜索）。
 
-依赖：项目根在 sys.path；`web/.env` 中 DATABASE_URL（流水工具）；`binance/config.yaml` 中 llm 段。
+依赖：项目根在 sys.path；`web/.env` 中 DATABASE_URL（流水工具）；LLM 相关环境变量或 ``LLM_CONFIG_JSON``。
 """
 from __future__ import annotations
 
@@ -25,11 +25,10 @@ def run_telegram_assistant(user_text: str, project_root: str) -> str:
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
 
-    cfg_yaml = root / "binance" / "config.yaml"
     try:
         from llm.settings import load_llm_section
 
-        load_llm_section(str(cfg_yaml))
+        load_llm_section()
     except Exception as e:
         logger.warning("Telegram LLM: load_llm_section: %s", e)
 

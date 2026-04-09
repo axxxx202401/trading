@@ -6,8 +6,7 @@
 - **行情/流水写回**：``strategy.market_regime_adaptive``（ATR 分位分桶）、
   ``strategy.db_adaptive``（平仓流水反馈）可更新 ``extra_params``；机器人经
   ``_sync_profiles_from_db_after_adaptive`` 触发热重载，使新锚点与盘中 ``dynamic_tp``/补仓动态层一致。
-- ``load_profiles`` **只从数据库**组装 ``TradingProfile``；``config.yaml`` 不含可执行策略段
-  （API 密钥等非策略项仍由 ``BinanceConfig`` 读取）。
+- ``load_profiles`` **只从数据库**组装 ``TradingProfile``；API 密钥等由环境变量 ``BinanceConfig`` 读取。
 """
 from __future__ import annotations
 
@@ -82,11 +81,16 @@ class TradingProfile:
 
     use_limit_entry: bool = True
     limit_entry_timeout: int = 120
+    # 完全平仓后，若在 reentry_churn_cooldown_sec 内再开同向，且与上次平仓参考价价差 < reentry_churn_min_bps，则跳过（防同价附近无效换手、白送手续费）；0=关闭
+    reentry_churn_cooldown_sec: int = 180
+    reentry_churn_min_bps: float = 12.0
 
     # 手续费安全边际：名义过小或 TP1 预期毛利不足时不开仓
     min_order_notional_usdt: float = 40.0
     fee_assume_round_trip_pct: float = 0.001
     min_tp1_profit_fee_mult: float = 4.0
+    # true：首止盈手续费倍数在锚点基础上按 ATR%/ADX/品种微调，并夹紧到 param_bounds；false 始终用锚点原值
+    dynamic_min_tp1_fee_mult: bool = True
     # 首笔止盈平仓比例（仅当 use_dynamic_tp=false 时使用固定值）
     tp1_close_fraction: float = 0.5
     # true：tp_ratio / tp1_close_fraction 由打分与 ATR 动态计算（仍用 tp_ratio 作锚）
@@ -95,6 +99,10 @@ class TradingProfile:
     use_dynamic_sl_atr: bool = True
     # true：启用多档自适应止盈（根据市场状态动态生成 1~5 档 TP 梯度）；false 退回单 TP 模式
     dynamic_tp_levels_enabled: bool = True
+    # SL/TP 合理性校验自动修正：新算价与当前挂单差异 ≤ max(入场×比例, ATR×比例, 绝对下限) 时跳过重挂
+    sl_tp_rehang_skip_entry_frac: float = 1.2e-4
+    sl_tp_rehang_skip_atr_mult: float = 0.05
+    sl_tp_rehang_skip_abs_floor: float = 0.32
 
     min_data_size: int = 100
 
@@ -108,7 +116,7 @@ class TradingProfile:
     # 补仓（亏损方向加仓摊薄成本）：逆势达 ATR 倍数且信号仍同向时加仓，有次数与保证金上限约束
     # 默认 False；swing()/scalp() 模板内显式 True（主流程默认开启补仓）
     use_position_averaging: bool = False
-    averaging_max_adds: int = 2
+    averaging_max_adds: int = 10
     # 相对「当前持仓均价」浮亏至少达到 本系数×ATR 才允许补（做多：现价低于均价超过该距离）
     averaging_trigger_atr_mult: float = 0.75
     # 每次补仓数量 = 首笔开仓数量 × 本比例（首笔数量在内存中记为 base_qty）
@@ -117,7 +125,11 @@ class TradingProfile:
     averaging_require_signal_strength: bool = True
     # 两次补仓最小间隔（秒），防止单轮扫描重复下单
     averaging_min_interval_sec: int = 120
-    # true：触发距离与加仓比例随 ADX/±DI/ATR% 在锚点（上两项）上微调；false 则固定用锚点
+    # 非首次补仓：现价须较「上次补仓成交价」再向亏损方向移动至少本系数×ATR，避免同价位附近连续补仓
+    averaging_min_adverse_since_last_atr: float = 0.22
+    # 与 k×ATR 取 max 的 bps 下限之锚点；引擎内按 ATR%/ADX/补仓层数/浮亏/相对首笔仓位再动态放大或略减
+    averaging_min_adverse_floor_bps: float = 12.0
+    # true：补仓触发、单笔比例、参考价滑点随 ADX/±DI/ATR%、浮亏、仓位与层数动态算；false 则仅用锚点比例与当前标价
     use_dynamic_averaging: bool = True
     # 补仓成交后是否单独挂「补仓数量 × 补仓止盈价」（先于整单主止盈）；与 take_profit_price 并存
     use_averaging_leg_tp: bool = True
@@ -318,7 +330,7 @@ class TradingProfile:
             limit_entry_timeout=20,
             min_order_notional_usdt=20.0,
             fee_assume_round_trip_pct=0.0010,
-            min_tp1_profit_fee_mult=2.5,
+            min_tp1_profit_fee_mult=3.1,
             tp1_close_fraction=1.0,
             min_data_size=30,
             daily_loss_limit=0.03,
@@ -338,7 +350,9 @@ class TradingProfile:
             averaging_trigger_atr_mult=0.5,
             averaging_qty_fraction=0.50,
             averaging_require_signal_strength=False,
-            averaging_min_interval_sec=30,
+            averaging_min_interval_sec=90,
+            averaging_min_adverse_since_last_atr=0.35,
+            averaging_min_adverse_floor_bps=14.0,
             symbols=["BTCUSDT", "ETHUSDT"],
             strategy_style="turbo",
             scale_in_enabled=True,
@@ -414,13 +428,17 @@ _OVERRIDABLE_FIELDS = {
     "trailing_atr_mult", "max_hold_minutes", "min_data_size",
     "main_interval", "confirm_interval",
     "use_limit_entry", "limit_entry_timeout",
+    "reentry_churn_cooldown_sec", "reentry_churn_min_bps",
     "min_order_notional_usdt", "fee_assume_round_trip_pct",
-    "min_tp1_profit_fee_mult", "tp1_close_fraction", "use_dynamic_tp", "use_dynamic_sl_atr",
+    "min_tp1_profit_fee_mult", "dynamic_min_tp1_fee_mult", "tp1_close_fraction", "use_dynamic_tp", "use_dynamic_sl_atr",
     "dynamic_tp_levels_enabled",
+    "sl_tp_rehang_skip_entry_frac", "sl_tp_rehang_skip_atr_mult", "sl_tp_rehang_skip_abs_floor",
     "daily_loss_limit", "max_daily_loss_usdt", "max_consecutive_losses", "cooldown_seconds",
     "use_position_averaging", "averaging_max_adds", "averaging_trigger_atr_mult",
     "averaging_qty_fraction",     "averaging_require_signal_strength",
     "averaging_min_interval_sec",
+    "averaging_min_adverse_since_last_atr",
+    "averaging_min_adverse_floor_bps",
     "use_dynamic_averaging",
     "use_averaging_leg_tp",
     "averaging_leg_tp_scale",
@@ -472,6 +490,9 @@ def _merge_block_into_profile(p: TradingProfile, block: dict[str, Any]) -> None:
         if k in block and isinstance(block[k], dict):
             setattr(p, k, block[k])
     _apply_strategy_symbols(p, block)
+    from strategy.param_bounds import apply_core_param_bounds
+
+    apply_core_param_bounds(p)
 
 
 def _profile_from_template(tmpl: str, block: dict[str, Any]) -> TradingProfile:
@@ -632,12 +653,10 @@ def _try_load_profiles_from_database(account_balance: float) -> list[TradingProf
         return None
 
 
-def load_profiles(yaml_path: str, account_balance: float) -> list[TradingProfile]:
+def load_profiles(account_balance: float) -> list[TradingProfile]:
     """
-    仅从 PostgreSQL 加载策略。``yaml_path`` 保留以兼容调用方（如 ``main.load_profiles(path)``），
-    策略内容不再从 ``config.yaml`` 读取。
+    仅从 PostgreSQL 加载策略。
     """
-    _ = yaml_path  # 保留签名兼容；策略仅从 DB 加载
     prof = _try_load_profiles_from_database(account_balance)
     if prof is not None:
         logger.info(

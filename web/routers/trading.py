@@ -1,4 +1,4 @@
-"""交易机器人启停与 strategies 片段配置（与全量 /config 互补）。"""
+"""交易机器人启停与 strategies / llm 片段（运行时配置存 PostgreSQL）。"""
 from __future__ import annotations
 
 from typing import Any
@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 
 from web.deps import get_db_session, require_token
 from web.services import trading_bot_service
-from web.services.config_yaml import backup_and_write, deep_merge, load_yaml_raw, mask_secrets
-from web.settings import get_settings
+from web.services.config_yaml import deep_merge, mask_secrets
+from web.services.runtime_settings_service import get_merged_config, update_merged_config
 
 router = APIRouter(prefix="/trading", tags=["trading"])
 
@@ -60,83 +60,66 @@ def trading_restart(
 
 
 class StrategiesPut(BaseModel):
-    """与 config.yaml 中 strategies 结构一致的部分更新（如 swing.enabled、scalp.scan_interval）。"""
+    """兼容旧客户端：策略权威在 PostgreSQL，写入将被拒绝。"""
+
     data: dict[str, Any]
 
 
 @router.get("/strategies")
-def get_strategies(_: str = Depends(require_token)):
-    s = get_settings()
-    path = s.trading_root / "binance" / "config.yaml"
-    raw = load_yaml_raw(path)
-    if not isinstance(raw, dict):
-        raw = {}
-    strat = raw.get("strategies")
-    if strat is None:
-        strat = {}
+def get_strategies(
+    db: Session = Depends(get_db_session),
+    _: str = Depends(require_token),
+):
+    m = get_merged_config(db)
     return {
-        "path": str(path),
-        "strategies": mask_secrets(strat) if isinstance(strat, dict) else strat,
-        "strategy_source": raw.get("strategy_source", "database"),
+        "source": "postgresql",
+        "strategy_source": m.get("strategy_source", "database"),
+        "note": "可执行策略由 strategy_templates 与 symbol_strategy_bindings 维护",
     }
 
 
 @router.put("/strategies")
 def put_strategies(body: StrategiesPut, _: str = Depends(require_token)):
-    s = get_settings()
-    path = s.trading_root / "binance" / "config.yaml"
-    current = load_yaml_raw(path)
-    if not isinstance(current, dict):
-        current = {}
-    src = str(current.get("strategy_source", "database")).strip().lower()
-    if src == "database":
-        raise HTTPException(
-            400,
-            "当前 strategy_source=database，策略由 PostgreSQL 管理，请勿通过本接口写入 YAML；请使用「策略库」页面。",
-        )
-    base_strat = current.get("strategies")
-    if not isinstance(base_strat, dict):
-        base_strat = {}
-    merged_strat = deep_merge(base_strat, body.data if isinstance(body.data, dict) else {})
-    merged = dict(current)
-    merged["strategies"] = merged_strat
-    bak = backup_and_write(path, merged)
-    return {"ok": True, "backup": bak}
+    raise HTTPException(
+        400,
+        "策略仅由 PostgreSQL 管理，请使用「策略库」页面或 API /strategy-db/*。",
+    )
 
 
 class LlmPut(BaseModel):
-    """与 config.yaml 中 llm 段一致的嵌套部分更新（deep_merge）。"""
+    """与运行时 ``llm`` 段一致的嵌套部分更新（写入 trading_runtime_settings）。"""
+
     data: dict[str, Any]
 
 
 @router.get("/llm")
-def get_llm(_: str = Depends(require_token)):
-    s = get_settings()
-    path = s.trading_root / "binance" / "config.yaml"
-    raw = load_yaml_raw(path)
-    if not isinstance(raw, dict):
-        raw = {}
-    llm = raw.get("llm")
-    if llm is None:
+def get_llm(
+    db: Session = Depends(get_db_session),
+    _: str = Depends(require_token),
+):
+    m = get_merged_config(db)
+    llm = m.get("llm")
+    if not isinstance(llm, dict):
         llm = {}
     return {
-        "path": str(path),
-        "llm": mask_secrets(llm) if isinstance(llm, dict) else llm,
+        "source": "postgresql+env",
+        "llm": mask_secrets(llm),
     }
 
 
 @router.put("/llm")
-def put_llm(body: LlmPut, _: str = Depends(require_token)):
-    s = get_settings()
-    path = s.trading_root / "binance" / "config.yaml"
-    current = load_yaml_raw(path)
-    if not isinstance(current, dict):
-        current = {}
-    base_llm = current.get("llm")
-    if not isinstance(base_llm, dict):
-        base_llm = {}
-    merged_llm = deep_merge(base_llm, body.data if isinstance(body.data, dict) else {})
-    merged = dict(current)
-    merged["llm"] = merged_llm
-    bak = backup_and_write(path, merged)
-    return {"ok": True, "backup": bak}
+def put_llm(
+    body: LlmPut,
+    db: Session = Depends(get_db_session),
+    _: str = Depends(require_token),
+):
+    m = get_merged_config(db)
+    base = m.get("llm")
+    if not isinstance(base, dict):
+        base = {}
+    merged_llm = deep_merge(
+        base,
+        body.data if isinstance(body.data, dict) else {},
+    )
+    update_merged_config(db, {"llm": merged_llm})
+    return {"ok": True}

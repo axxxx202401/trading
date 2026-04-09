@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import zlib
 from dataclasses import dataclass, field
 
 from strategy.market_state_machine import (
@@ -18,6 +20,60 @@ from strategy.market_state_machine import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def resolve_min_tp1_profit_fee_mult(
+    anchor: float,
+    *,
+    strategy_style: str,
+    symbol: str,
+    atr_pct: float,
+    adx_val: float | None = None,
+    enabled: bool = True,
+) -> float:
+    """
+    以 ``min_tp1_profit_fee_mult`` 为锚，在 ``param_bounds.min_tp1_profit_fee_mult_bounds``
+    给出的 **swing / scalp / turbo 各自** 上下限内，按 ATR%、ADX 与品种确定性偏移微调。
+
+    - **范围**：由 ``TradingProfile.strategy_style`` 决定用哪条区间（与加载时夹紧一致）。
+    - 低波动 (ATR% 相对参考偏低)：首档相对手续费需更厚 → 提高倍数。
+    - 高 ADX：略降低倍数；弱趋势/震荡 ADX：略提高。
+    - ``symbol`` 使用 zlib.adler32 产生稳定偏移，使不同交易对略有差异且重启不变。
+    - 微调幅度按该策略 **区间宽度** 相对参考宽度缩放，swing 区间更宽则允许更大摆动。
+    """
+    from strategy.param_bounds import min_tp1_profit_fee_mult_bounds
+
+    if not enabled:
+        return float(anchor)
+
+    lo, hi = min_tp1_profit_fee_mult_bounds(strategy_style)
+    band = hi - lo
+    # 参考宽度 ~ scalp/turbo 之间，使 turbo 略保守、swing 略舒展
+    ref_band = 2.0
+    adj_scale = max(0.72, min(1.38, band / ref_band))
+
+    a = float(anchor)
+
+    ref_mid = 0.014
+    vol = max(0.003, min(0.12, float(atr_pct)))
+    vol_boost = (ref_mid - vol) / ref_mid * 0.42
+    vol_boost = max(-0.28, min(0.55, vol_boost)) * adj_scale
+
+    adx_boost = 0.0
+    if adx_val is not None:
+        if adx_val < 20.0:
+            adx_boost = 0.14
+        elif adx_val > 40.0:
+            adx_boost = -0.10
+    adx_boost *= adj_scale
+
+    h = zlib.adler32(symbol.encode("utf-8")) % 2001
+    sym_jitter = ((h / 2001.0) * 0.28 - 0.14) * adj_scale
+
+    raw = a + vol_boost + adx_boost + sym_jitter
+    out = max(lo, min(hi, raw))
+    return round(out, 3)
+
 
 # ---------------------------------------------------------------------------
 # 数据结构
@@ -207,35 +263,48 @@ _SCALP_SL_ADJ: dict[MarketState, float] = {
 
 
 # ---------------------------------------------------------------------------
-# Turbo 极速 DCA 均值回归 — 单档全出，极小止盈目标
+# Turbo：多档分批止盈（首档不全平），ratio 仍偏紧以便均值回归锁利
 # ---------------------------------------------------------------------------
 
-def _turbo_single_tier() -> list[TPLevel]:
-    """turbo 默认：1 档全出，极小 ratio 快速锁利。"""
-    return [TPLevel(ratio=0.8, close_pct=1.0, move_sl_breakeven=False, start_trail=False, trail_atr_mult=0)]
+def _turbo_default_tiers() -> list[TPLevel]:
+    return [
+        TPLevel(ratio=1.0, close_pct=0.38, move_sl_breakeven=True, start_trail=False, trail_atr_mult=0),
+        TPLevel(ratio=1.7, close_pct=0.32, move_sl_breakeven=False, start_trail=True, trail_atr_mult=1.0),
+        TPLevel(ratio=2.5, close_pct=0.30, move_sl_breakeven=False, start_trail=True, trail_atr_mult=0.85),
+    ]
 
 
-def _turbo_high_vol_tier() -> list[TPLevel]:
-    """高波动时稍放宽 ratio，利用波动获取更多利润。"""
-    return [TPLevel(ratio=1.0, close_pct=1.0, move_sl_breakeven=False, start_trail=False, trail_atr_mult=0)]
+def _turbo_high_vol_tiers() -> list[TPLevel]:
+    return [
+        TPLevel(ratio=1.05, close_pct=0.40, move_sl_breakeven=True, start_trail=False, trail_atr_mult=0),
+        TPLevel(ratio=1.85, close_pct=0.35, move_sl_breakeven=False, start_trail=True, trail_atr_mult=1.1),
+        TPLevel(ratio=2.7, close_pct=0.25, move_sl_breakeven=False, start_trail=True, trail_atr_mult=0.9),
+    ]
 
 
-def _turbo_range_tier() -> list[TPLevel]:
-    """震荡行情最适合 turbo：均值回归概率高，ratio 可稍大。"""
-    return [TPLevel(ratio=1.1, close_pct=1.0, move_sl_breakeven=False, start_trail=False, trail_atr_mult=0)]
+def _turbo_range_tiers() -> list[TPLevel]:
+    return [
+        TPLevel(ratio=1.05, close_pct=0.36, move_sl_breakeven=True, start_trail=False, trail_atr_mult=0),
+        TPLevel(ratio=1.75, close_pct=0.34, move_sl_breakeven=False, start_trail=True, trail_atr_mult=1.0),
+        TPLevel(ratio=2.45, close_pct=0.30, move_sl_breakeven=False, start_trail=True, trail_atr_mult=0.85),
+    ]
 
 
-def _turbo_strong_trend_tier() -> list[TPLevel]:
-    """强趋势不利于 turbo 逆势回归，ratio 收紧、快速脱身。"""
-    return [TPLevel(ratio=0.6, close_pct=1.0, move_sl_breakeven=False, start_trail=False, trail_atr_mult=0)]
+def _turbo_strong_trend_tiers() -> list[TPLevel]:
+    """强趋势：先多锁利、尾仓博反转。"""
+    return [
+        TPLevel(ratio=0.95, close_pct=0.42, move_sl_breakeven=True, start_trail=False, trail_atr_mult=0),
+        TPLevel(ratio=1.55, close_pct=0.33, move_sl_breakeven=False, start_trail=True, trail_atr_mult=0.95),
+        TPLevel(ratio=2.15, close_pct=0.25, move_sl_breakeven=False, start_trail=True, trail_atr_mult=0.8),
+    ]
 
 
 _TURBO_STATE_TIER_FACTORY: dict[MarketState, object] = {
-    MarketState.STRONG_TREND: _turbo_strong_trend_tier,
-    MarketState.WEAK_TREND: _turbo_single_tier,
-    MarketState.RANGE: _turbo_range_tier,
-    MarketState.HIGH_VOL: _turbo_high_vol_tier,
-    MarketState.SQUEEZE: _turbo_single_tier,
+    MarketState.STRONG_TREND: _turbo_strong_trend_tiers,
+    MarketState.WEAK_TREND: _turbo_default_tiers,
+    MarketState.RANGE: _turbo_range_tiers,
+    MarketState.HIGH_VOL: _turbo_high_vol_tiers,
+    MarketState.SQUEEZE: _turbo_default_tiers,
 }
 
 _TURBO_SL_ADJ: dict[MarketState, float] = {
@@ -306,6 +375,9 @@ def generate_tp_plan(
     min_tp1_profit_fee_mult: float = 2.5,
     dca_max_adds: int = 0,
     dca_trigger_atr_mult: float = 0.0,
+    position_scale: float = 1.0,
+    averaging_layers: int = 0,
+    unrealized_pnl_pct: float | None = None,
 ) -> TPPlan:
     """
     根据市场状态和行情指标生成自适应多档止盈计划。
@@ -325,7 +397,7 @@ def generate_tp_plan(
 
     # --- 1. 获取基础档位模板 ---
     if is_turbo:
-        factory = _TURBO_STATE_TIER_FACTORY.get(state, _turbo_single_tier)
+        factory = _TURBO_STATE_TIER_FACTORY.get(state, _turbo_default_tiers)
         tiers = factory()
     elif is_scalp:
         factory = _SCALP_STATE_TIER_FACTORY.get(state, _scalp_weak_trend_tiers)
@@ -347,8 +419,8 @@ def generate_tp_plan(
     combined_ratio_mod = adx_mod * ratio_mod * sig_mod
 
     # --- 3. 应用修正到每一档 ---
-    max_ratio = 1.5 if is_turbo else (3.0 if is_scalp else 8.0)
-    min_ratio = 1.0
+    max_ratio = 3.2 if is_turbo else (3.0 if is_scalp else 8.0)
+    min_ratio = 0.78 if is_turbo else 1.0
     adjusted: list[TPLevel] = []
     for lv in tiers:
         new_ratio = round(max(min_ratio, min(max_ratio, lv.ratio * combined_ratio_mod)), 3)
@@ -437,6 +509,25 @@ def generate_tp_plan(
         for lv in adjusted:
             lv.close_pct = round(lv.close_pct / total, 4)
 
+    # --- 6a. 相对首笔仓位放大、已补仓层数、浮亏 → 微调各档 ratio（turbo/scalp/swing 权重递增）---
+    ps = max(1.0, min(5.0, float(position_scale)))
+    al = max(0, int(averaging_layers))
+    tw, sw, ww = 1.14, 1.07, 1.0
+    sty_w = tw if is_turbo else (sw if is_scalp else ww)
+    ratio_bump = 1.0 + sty_w * 0.017 * math.log(ps) + sty_w * 0.011 * min(3, al)
+    if unrealized_pnl_pct is not None and unrealized_pnl_pct < -0.02:
+        ratio_bump *= 0.987
+    if abs(ratio_bump - 1.0) > 1e-6 and adjusted:
+        for i, lv in enumerate(adjusted):
+            nr = round(max(min_ratio, min(max_ratio, lv.ratio * ratio_bump)), 3)
+            adjusted[i] = TPLevel(
+                ratio=nr,
+                close_pct=lv.close_pct,
+                move_sl_breakeven=lv.move_sl_breakeven,
+                start_trail=lv.start_trail,
+                trail_atr_mult=lv.trail_atr_mult,
+            )
+
     style_tag = "turbo" if is_turbo else ("scalp" if is_scalp else "swing")
     rationale = (
         f"[{style_tag}] state={state.value} ADX={adx_val or 0:.1f} ATR%={atr_pct:.4f} "
@@ -453,6 +544,23 @@ def generate_tp_plan(
 
     logger.info("[DynamicTP] %s %s", symbol, rationale)
     return plan
+
+
+def first_tier_take_profit_price(
+    entry_price: float,
+    stop_loss_price: float,
+    direction: str,
+    tp_plan: TPPlan | None,
+) -> float | None:
+    """多档计划下首档止盈绝对价（与 StopLossManager.create_stop_multi 一致）。"""
+    if tp_plan is None or not tp_plan.levels:
+        return None
+    sd = abs(float(entry_price) - float(stop_loss_price))
+    r = float(tp_plan.levels[0].ratio)
+    ep = float(entry_price)
+    if str(direction).upper() == "LONG":
+        return ep + sd * r
+    return ep - sd * r
 
 
 # ---------------------------------------------------------------------------
@@ -615,6 +723,99 @@ def compute_dynamic_averaging_params(
     qty_f = max(0.14, min(0.58, qty_f))
 
     return round(trigger, 4), round(qty_f, 4)
+
+
+def compute_dynamic_dca_qty_fraction_and_mark_factor(
+    direction: str,
+    base_trigger_atr_mult: float,
+    base_qty_fraction: float,
+    atr_value: float,
+    entry_price: float,
+    current_price: float,
+    adx_val: float | None,
+    plus_di: float | None,
+    minus_di: float | None,
+    *,
+    pnl_pct: float,
+    averaging_count: int,
+    base_qty: float,
+    current_qty: float,
+) -> tuple[float, float]:
+    """
+    补仓单笔数量比例与参考价修正系数（乘在标价上再交给 executor 计算新均价/SLTP）。
+
+    - 先沿用 :func:`compute_dynamic_averaging_params` 的 DI/ADX/ATR% 逻辑得到 qty 锚点；
+    - 再按浮亏深度、相对首笔仓位放大、已补仓层数收缩单笔比例；
+    - 参考价：微小滑点系数（随 ATR%、现价偏离开仓幅度、浮亏、层数略增），乘在标价上供新均价与 SL/TP 保守估计。
+
+    Returns:
+        (qty_fraction, mark_price_factor) ；mark 乘在 ``current_price`` 上得到传入 add_to_position 的标价。
+    """
+    _, qty_f = compute_dynamic_averaging_params(
+        direction,
+        base_trigger_atr_mult,
+        base_qty_fraction,
+        atr_value,
+        entry_price,
+        adx_val,
+        plus_di,
+        minus_di,
+    )
+
+    if pnl_pct < 0:
+        ap = abs(float(pnl_pct))
+        if ap >= 0.06:
+            qty_f *= 0.68
+        elif ap >= 0.04:
+            qty_f *= 0.78
+        elif ap >= 0.025:
+            qty_f *= 0.86
+        elif ap >= 0.012:
+            qty_f *= 0.93
+
+    bq = max(1e-12, float(base_qty))
+    rq = float(current_qty) / bq
+    if rq >= 3.0:
+        qty_f *= 0.72
+    elif rq >= 2.2:
+        qty_f *= 0.82
+    elif rq >= 1.6:
+        qty_f *= 0.91
+
+    ac = max(0, int(averaging_count))
+    qty_f *= max(0.62, 1.0 - 0.10 * min(5, ac))
+
+    qty_f = max(0.10, min(0.58, qty_f))
+    qty_f = round(qty_f, 4)
+
+    ep = float(entry_price) if entry_price and entry_price > 0 else 1.0
+    cp = float(current_price) if current_price and current_price > 0 else ep
+    av = float(atr_value) if atr_value and atr_value > 0 else ep * 0.015
+    atrp = av / ep
+
+    slip_bps = 5.0 + min(20.0, atrp * 10000.0 * 0.32)
+    move_pct = abs(cp - ep) / ep if ep > 0 else 0.0
+    if move_pct >= 0.045:
+        slip_bps += 5.0
+    elif move_pct >= 0.028:
+        slip_bps += 2.5
+    if pnl_pct < -0.028:
+        slip_bps += 6.0
+    elif pnl_pct < -0.015:
+        slip_bps += 3.0
+    if ac >= 2:
+        slip_bps += 3.5
+    elif ac >= 1:
+        slip_bps += 1.5
+    slip_bps = max(4.0, min(32.0, slip_bps))
+    slip = slip_bps / 10000.0
+
+    # 不利方向滑点假设（LONG/SHORT 加权均价公式中均用更高成交价做保守估计）
+    mf = 1.0 + slip
+    mf = max(1.00015, min(1.0032, mf))
+    mf = round(mf, 6)
+
+    return qty_f, mf
 
 
 def compute_averaging_leg_take_profit(

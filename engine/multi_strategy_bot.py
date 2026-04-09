@@ -32,8 +32,13 @@ from engine.telegram_notifier import load_telegram_notifier
 from engine.trade_journal import TradeJournal
 from indicators.trend import adx, atr
 from risk.correlation import CorrelationManager
+from binance.utils import get_precision
 from risk.position import position_plan_from_exchange
-from strategy.dynamic_tp import generate_tp_plan
+from strategy.dynamic_tp import (
+    first_tier_take_profit_price,
+    generate_tp_plan,
+    resolve_min_tp1_profit_fee_mult,
+)
 from strategy.profile import TradingProfile, symbols_universe
 
 logger = get_main_logger()
@@ -66,8 +71,7 @@ class MultiStrategyBot:
         if not self._all_symbols:
             raise ValueError(
                 "未解析到任何交易合约（profiles 中均无有效 symbols/bind_symbol）。"
-                "请配置 PostgreSQL symbol_strategy_bindings，或在 config.yaml 中显式填写 "
-                "symbol_strategies / strategies.*.symbols。"
+                "请配置 PostgreSQL symbol_strategy_bindings 与策略模板。"
             )
         self._running = False
         self._embedded = False
@@ -85,7 +89,7 @@ class MultiStrategyBot:
         ):
             logger.warning(
                 "已填写 mainnet_api_key/mainnet_secret_key，但 extra_data_from_mainnet=false，"
-                "增强数据仍走测试网 REST，结构/情绪多为空；请在 binance/config.yaml 设 extra_data_from_mainnet: true",
+                "增强数据仍走测试网 REST，结构/情绪多为空；请在环境变量设 BINANCE_EXTRA_DATA_MAINNET=true",
             )
 
         self.client = BinanceClient(config)
@@ -131,13 +135,8 @@ class MultiStrategyBot:
             "python3 examples/analyze_journal.py"
         )
 
-        _cfg_yaml = os.path.join(self._project_root, "binance", "config.yaml")
-        self.telegram = load_telegram_notifier(
-            _cfg_yaml if os.path.isfile(_cfg_yaml) else None,
-        )
-        self._alert_cfg = load_telegram_alerts_config(
-            _cfg_yaml if os.path.isfile(_cfg_yaml) else ""
-        )
+        self.telegram = load_telegram_notifier()
+        self._alert_cfg = load_telegram_alerts_config()
         self._alert_state = TelegramAlertState()
         self._alert_state.prev_ws_ok = True
 
@@ -156,7 +155,6 @@ class MultiStrategyBot:
             )
             self.strategies.append(inst)
 
-        self._config_yaml_path = _cfg_yaml
         self._last_runtime_refresh_ts = 0.0
         self._last_profile_reload_ts = 0.0
         self._profile_hot_reload_sec = 120
@@ -174,7 +172,7 @@ class MultiStrategyBot:
             self._apply_growth_deltas_from_disk()
         else:
             logger.info(
-                "[策略成长] 未启用（config.yaml 顶层 strategy_growth.enabled: true 可打开）"
+                "[策略成长] 未启用（运行时配置 trading_runtime_settings.strategy_growth.enabled）"
             )
 
         if self._db_adaptive_cfg.enabled:
@@ -198,9 +196,10 @@ class MultiStrategyBot:
             )
 
     def _refresh_runtime_configs_from_db(self) -> None:
-        """从 PostgreSQL 合并 YAML 的运行时配置（自适应间隔、策略成长、热重载秒数）。"""
-        from strategy.db_adaptive import load_db_adaptive_config
-        from strategy.strategy_growth import load_growth_config
+        """从 PostgreSQL 读取运行时配置（自适应间隔、策略成长、热重载秒数）。"""
+        from strategy.db_adaptive import DbAdaptiveConfig
+        from strategy.market_regime_adaptive import MarketRegimeAdaptiveConfig
+        from strategy.strategy_growth import GrowthConfig
 
         try:
             from web.database import SessionLocal
@@ -208,38 +207,26 @@ class MultiStrategyBot:
                 get_effective_db_adaptive,
                 get_effective_market_regime_adaptive,
                 get_effective_strategy_growth,
+                get_merged_config,
                 get_profile_hot_reload_sec,
             )
 
             with SessionLocal() as db:
-                from web.services.runtime_settings_service import get_merged_config
-
-                self._db_adaptive_cfg = get_effective_db_adaptive(
-                    db, self._config_yaml_path
-                )
-                self.growth_cfg = get_effective_strategy_growth(
-                    db, self._config_yaml_path
-                )
-                self._market_regime_cfg = get_effective_market_regime_adaptive(
-                    db, self._config_yaml_path
-                )
-                self._profile_hot_reload_sec = get_profile_hot_reload_sec(
-                    db,
-                    self._config_yaml_path,
-                )
-                merged = get_merged_config(db, self._config_yaml_path)
+                self._db_adaptive_cfg = get_effective_db_adaptive(db)
+                self.growth_cfg = get_effective_strategy_growth(db)
+                self._market_regime_cfg = get_effective_market_regime_adaptive(db)
+                self._profile_hot_reload_sec = get_profile_hot_reload_sec(db)
+                merged = get_merged_config(db)
                 tg = merged.get("telegram") or {}
                 n = tg.get("notify")
                 if isinstance(n, dict) and self.telegram is not None:
                     self.telegram.set_notify(dict(n))
                 self._alert_cfg = load_telegram_alerts_config_merged(tg)
         except Exception as e:
-            logger.debug("运行时配置使用 YAML（无库或失败）: %s", e)
-            self._db_adaptive_cfg = load_db_adaptive_config(self._config_yaml_path)
-            self.growth_cfg = load_growth_config(self._config_yaml_path)
+            logger.debug("运行时配置回退默认值（无库或失败）: %s", e)
+            self._db_adaptive_cfg = DbAdaptiveConfig.from_yaml_dict({})
+            self.growth_cfg = GrowthConfig.from_yaml_dict({})
             self._profile_hot_reload_sec = 120
-            from strategy.market_regime_adaptive import MarketRegimeAdaptiveConfig
-
             self._market_regime_cfg = MarketRegimeAdaptiveConfig()
 
     def _maybe_refresh_runtime_configs_from_db(self) -> None:
@@ -264,7 +251,7 @@ class MultiStrategyBot:
             return
         self._last_profile_reload_ts = now
         try:
-            _, new_profiles = load_bot_runtime(self._config_yaml_path)
+            _, new_profiles = load_bot_runtime()
         except Exception as e:
             logger.warning("[热重载] load_bot_runtime 失败: %s", e)
             return
@@ -680,8 +667,8 @@ class MultiStrategyBot:
         交易所有持仓但任一执行器未跟踪 → 视为孤儿（限价延迟成交/外部单/重启），
         纳入跟踪并补挂 SL/TP；与「打分 WAIT 却有仓」现象一致时可消除盲区。
 
-        为避免 -4130（同方向已有条件单），先收集所有孤儿，按品种预撤旧条件单，
-        再统一采纳并挂新的 SL/TP。
+        采纳时在 ``adopt_exchange_position`` 内判断：若交易所已有与计划价接近的 SL/TP 则不再撤挂；
+        仅在需要补挂时按方向撤销本腿条件单，避免双向持仓下误撤另一腿。
         """
         try:
             raw = self.client.get_positions()
@@ -689,7 +676,7 @@ class MultiStrategyBot:
             logger.error("[对账] get_positions 失败: %s", e)
             return
 
-        from utils_pos_key import pos_key as _pk
+        from utils.pos_key import pos_key as _pk
 
         tracked: set[str] = set()
         for inst in self.strategies:
@@ -718,14 +705,6 @@ class MultiStrategyBot:
 
         if not orphans:
             return
-
-        orphan_symbols = {sym for sym, _, _ in orphans}
-        for sym in orphan_symbols:
-            try:
-                self.client.cancel_all_orders(sym)
-                logger.info("[对账] 预清理 %s 已有条件单，避免 -4130 冲突", sym)
-            except Exception as e:
-                logger.debug("[对账] %s 预清理条件单: %s", sym, e)
 
         for sym, direction, pos in orphans:
             inst = self._strategy_instance_for_symbol(
@@ -757,7 +736,16 @@ class MultiStrategyBot:
                 adx_val = float(adx_result[0])
 
             ep = entry if entry > 0 else 1.0
+            atr_pct = (atr_val / ep) if atr_val > 0 else 0.015
             atr_pctile = min(100.0, max(0.0, (atr_val / ep) / 0.04 * 100))
+            fee_mult = resolve_min_tp1_profit_fee_mult(
+                float(profile.min_tp1_profit_fee_mult),
+                strategy_style=getattr(profile, "strategy_style", "swing"),
+                symbol=sym,
+                atr_pct=atr_pct,
+                adx_val=adx_val,
+                enabled=getattr(profile, "dynamic_min_tp1_fee_mult", True),
+            )
             tp_plan = generate_tp_plan(
                 adx_val=adx_val,
                 atr_pctile=atr_pctile,
@@ -772,9 +760,12 @@ class MultiStrategyBot:
                 symbol=sym,
                 strategy_style=getattr(profile, "strategy_style", "swing"),
                 fee_round_trip_pct=profile.fee_assume_round_trip_pct,
-                min_tp1_profit_fee_mult=profile.min_tp1_profit_fee_mult,
+                min_tp1_profit_fee_mult=fee_mult,
                 dca_max_adds=profile.averaging_max_adds if profile.use_position_averaging else 0,
                 dca_trigger_atr_mult=profile.averaging_trigger_atr_mult,
+                position_scale=1.0,
+                averaging_layers=0,
+                unrealized_pnl_pct=None,
             )
             sl_mult = tp_plan.sl_atr_mult
             tp_ratio = tp_plan.effective_tp_ratio
@@ -794,6 +785,21 @@ class MultiStrategyBot:
                 tp_ratio,
                 tp_plan.effective_tp1_frac,
             )
+            if getattr(profile, "dynamic_tp_levels_enabled", True):
+                plan.tp_plan = tp_plan
+                ftp = first_tier_take_profit_price(
+                    plan.entry_price,
+                    plan.stop_loss_price,
+                    direction,
+                    tp_plan,
+                )
+                if ftp is not None:
+                    pe = int(get_precision(sym).get("price", 2))
+                    plan.take_profit_price = round(float(ftp), pe)
+                plan.tp1_close_fraction = tp_plan.effective_tp1_frac
+            else:
+                plan.tp_plan = None
+
             logger.warning(
                 "[对账] 检测到孤儿持仓: %s %s qty=%.4f entry=%.2f — 纳入 [%s] 并补挂 SL/TP",
                 sym,

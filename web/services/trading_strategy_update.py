@@ -1,23 +1,11 @@
-"""受控更新 binance/config.yaml 中的 strategies.swing / strategies.scalp（供 LLM 工具调用）。"""
+"""受控更新 PostgreSQL 中 swing/scalp 模板参数（供 LLM 工具调用）。"""
 from __future__ import annotations
 
 import logging
-import shutil
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-
-def _load_ruamel():
-    try:
-        from ruamel.yaml import YAML
-    except ImportError as e:
-        raise ImportError("需要安装 ruamel.yaml（requirements-web.txt 已含）") from e
-    y = YAML()
-    y.preserve_quotes = True
-    y.indent(mapping=2, sequence=4, offset=2)
-    return y
 
 
 def _template_profile(strategy_name: str):
@@ -92,7 +80,7 @@ def apply_strategy_updates(
     updates: dict[str, Any],
 ) -> dict[str, Any]:
     """
-    合并 updates 到 config.yaml 的 strategies.<name>，写入前备份 config.yaml.bak。
+    合并 updates 到 PostgreSQL 中对应 base_kind 的一条 StrategyTemplate.params。
     仅允许 strategy.profile.STRATEGY_CONFIG_KEYS 中的键。
     """
     from strategy.profile import STRATEGY_CONFIG_KEYS
@@ -111,10 +99,6 @@ def apply_strategy_updates(
             "error": f"不允许的字段: {bad}；允许: {sorted(STRATEGY_CONFIG_KEYS)}",
         }
 
-    cfg_path = trading_root / "binance" / "config.yaml"
-    if not cfg_path.is_file():
-        return {"ok": False, "error": f"未找到 {cfg_path}"}
-
     template = _template_profile(sn)
     coerced: dict[str, Any] = {}
     try:
@@ -124,46 +108,31 @@ def apply_strategy_updates(
     except (TypeError, ValueError) as e:
         return {"ok": False, "error": str(e)}
 
-    yaml_inst = _load_ruamel()
     try:
-        with open(cfg_path, encoding="utf-8") as f:
-            data = yaml_inst.load(f)
+        from web.database import SessionLocal
+        from web.models import StrategyTemplate
     except Exception as e:
-        return {"ok": False, "error": f"读取 YAML 失败: {e}"}
+        return {"ok": False, "error": f"无法连接数据库: {e}"}
 
-    if data is None:
-        data = {}
-    if not isinstance(data, dict):
-        return {"ok": False, "error": "根配置须为 YAML mapping"}
-
-    strategies = data.get("strategies")
-    if strategies is None or not isinstance(strategies, dict):
-        data["strategies"] = {}
-        strategies = data["strategies"]
-
-    block = strategies.get(sn)
-    if block is None or not isinstance(block, dict):
-        strategies[sn] = {}
-        block = strategies[sn]
-
-    before = dict(block)
-    for k, val in coerced.items():
-        block[k] = val
-
-    bak = cfg_path.with_suffix(".yaml.bak")
-    try:
-        shutil.copy2(cfg_path, bak)
-    except OSError as e:
-        logger.warning("备份 config 失败: %s", e)
-
-    try:
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            yaml_inst.dump(data, f)
-    except Exception as e:
-        return {"ok": False, "error": f"写入失败: {e}；已尝试保留 {bak}"}
+    _ = trading_root
+    with SessionLocal() as db:
+        t = (
+            db.query(StrategyTemplate)
+            .filter(StrategyTemplate.base_kind == sn)
+            .order_by(StrategyTemplate.id.asc())
+            .first()
+        )
+        if t is None:
+            return {"ok": False, "error": f"未找到 base_kind={sn} 的策略模板，请先在 Web 策略库创建"}
+        params = dict(t.params or {})
+        before = {k: params.get(k) for k in coerced}
+        for k, val in coerced.items():
+            params[k] = val
+        t.params = params
+        db.commit()
 
     logger.info(
-        "LLM/工具更新策略 %s: %s",
+        "LLM/工具更新策略模板 %s: %s",
         sn,
         {k: (before.get(k), coerced[k]) for k in coerced if before.get(k) != coerced[k]},
     )
@@ -180,10 +149,8 @@ def apply_strategy_updates(
         "ok": True,
         "strategy_name": sn,
         "written_keys": list(coerced.keys()),
-        "backup_path": str(bak),
         "restart_required": (
-            "修改已写入 binance/config.yaml。正在运行的 python main.py 不会自动重载策略参数，"
-            "请重启主程序后生效。"
+            "参数已写入 PostgreSQL；内嵌机器人若运行中将在热重载周期内拉取新模板。"
         ),
         "merged_strategies_preview": merged_preview.get("strategies_resolved")
         if isinstance(merged_preview, dict) and merged_preview.get("ok")

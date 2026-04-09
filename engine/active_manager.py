@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from utils_pos_key import sym_from_key
+from utils.pos_key import sym_from_key
 
 if TYPE_CHECKING:
     from engine.executor import OrderExecutor
@@ -59,6 +59,9 @@ class PositionContext:
     hold_seconds: float
     last_scale_in_ts: float
     last_averaging_ts: float
+    last_averaging_fill_price: float | None
+    # 首笔开仓数量（executor 内 base_qty），用于相对当前总手数判断补仓放大程度
+    base_qty: float
 
 
 @dataclass
@@ -125,6 +128,8 @@ def build_context(
         hold_seconds=time.time() - info.get("open_time", time.time()),
         last_scale_in_ts=info.get("last_scale_in_ts", 0.0),
         last_averaging_ts=info.get("last_averaging_ts", 0.0),
+        last_averaging_fill_price=info.get("last_averaging_fill_price"),
+        base_qty=float(info.get("base_qty", qty)),
     )
 
 
@@ -156,6 +161,53 @@ def _dynamic_reverse_signal_min_pct(p: TradingProfile, ctx: PositionContext) -> 
     if p.reverse_signal_min_profit_pct is not None:
         return max(dyn, float(p.reverse_signal_min_profit_pct))
     return dyn
+
+
+def _dynamic_averaging_adverse_floor_bps(p: TradingProfile, ctx: PositionContext) -> float:
+    """
+    再补仓价位下限（bps）：在 profile 锚点 `averaging_min_adverse_floor_bps` 上，
+    随波动率、趋势强度、已补层数、浮亏深度、相对首笔仓位放大倍数动态调整。
+    """
+    anchor = float(getattr(p, "averaging_min_adverse_floor_bps", 12.0))
+    anchor = max(4.0, min(36.0, anchor))
+    mult = 1.0
+
+    atrp = max(0.0, float(ctx.atr_pct or 0.0))
+    if atrp < 0.0045:
+        mult += 0.45
+    elif atrp < 0.007:
+        mult += 0.24
+    elif atrp > 0.028:
+        mult -= 0.20
+
+    adx = ctx.adx_value
+    if adx is not None:
+        if adx < 16.0:
+            mult += 0.34
+        elif adx < 22.0:
+            mult += 0.16
+        elif adx > 38.0:
+            mult -= 0.10
+
+    mult += min(0.58, 0.15 * max(0, ctx.averaging_count))
+
+    ap = abs(float(ctx.pnl_pct or 0.0))
+    if ap >= 0.04:
+        mult += 0.38
+    elif ap >= 0.025:
+        mult += 0.24
+    elif ap >= 0.012:
+        mult += 0.11
+
+    bq = max(1e-12, float(ctx.base_qty))
+    scale = float(ctx.quantity) / bq
+    if scale >= 2.2:
+        mult += 0.20
+    elif scale >= 1.55:
+        mult += 0.09
+
+    out = anchor * mult
+    return max(5.0, min(50.0, out))
 
 
 def decide(ctx: PositionContext, profile: TradingProfile) -> Decision:
@@ -255,6 +307,27 @@ def decide(ctx: PositionContext, profile: TradingProfile) -> Decision:
                 ),
             )
 
+        # 须较锚定价（开仓均价 / 上次补仓成交价）再向亏损方向移动至少 k×ATR（避免同价位附近连补）
+        if ctx.last_averaging_fill_price is not None:
+            ma = float(p.averaging_min_adverse_since_last_atr)
+            last_fp = float(ctx.last_averaging_fill_price)
+            need_atr = float(ctx.atr_value) * max(0.08, ma)
+            bps = _dynamic_averaging_adverse_floor_bps(p, ctx)
+            need_floor = last_fp * max(0.0, bps) / 10000.0
+            need = max(need_atr, need_floor)
+            if ctx.direction == "LONG":
+                adverse = last_fp - ctx.current_price
+            else:
+                adverse = ctx.current_price - last_fp
+            if adverse < need:
+                return Decision(
+                    action=Action.HOLD,
+                    reason=(
+                        f"DCA价位保护: 较锚定价{last_fp:.4f}不利位移{adverse:.4f}"
+                        f" < 需{need:.4f}(max k×ATR={need_atr:.4f}, 动态下限{bps:.1f}bps→{need_floor:.4f})"
+                    ),
+                )
+
         # 动态补仓间隔：噪音越大、补仓层数越深，下一档补仓触发越远
         if adx < 16:
             regime_factor = 1.35
@@ -275,14 +348,20 @@ def decide(ctx: PositionContext, profile: TradingProfile) -> Decision:
         else:
             noise_factor = 1.0
 
-        ladder_factor = 1.0 + 0.25 * max(0, ctx.averaging_count)
+        ladder_factor = 1.0 + 0.28 * max(0, ctx.averaging_count)
+        # 相对首笔仓位：总手数越大，下一档补仓要求的浮亏比例越高（避免越补越密）
+        bq = max(1e-9, float(ctx.base_qty))
+        size_ratio = max(1.0, float(ctx.quantity) / bq)
+        size_factor = 1.0 + 0.14 * max(0.0, size_ratio - 1.0)
+        size_factor = min(size_factor, 1.55)
         trigger_mult = (
             float(p.averaging_trigger_atr_mult)
             * regime_factor
             * noise_factor
             * ladder_factor
+            * size_factor
         )
-        trigger_mult = max(0.35, min(2.8, trigger_mult))
+        trigger_mult = max(0.35, min(3.05, trigger_mult))
         dca_trigger_pct = ctx.atr_pct * trigger_mult
         if abs(ctx.pnl_pct) >= dca_trigger_pct:
             return Decision(

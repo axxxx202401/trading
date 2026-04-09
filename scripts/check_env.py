@@ -50,11 +50,18 @@ def main() -> int:
             _fail(f"缺少包: {pkg}（pip install -r requirements-web.txt）")
             code = 1
 
-    cfg = ROOT / "binance" / "config.yaml"
-    if cfg.is_file():
-        _ok(f"config 存在: {cfg}")
+    try:
+        from config.env_bootstrap import load_project_dotenv
+
+        load_project_dotenv()
+    except ImportError:
+        pass
+    if (os.environ.get("BINANCE_API_KEY") or "").strip() and (
+        os.environ.get("BINANCE_SECRET_KEY") or ""
+    ).strip():
+        _ok("BINANCE_API_KEY / BINANCE_SECRET_KEY 已设置（值已隐藏）")
     else:
-        _fail(f"未找到 {cfg}（可从 config.yaml.example 复制）")
+        _fail("未设置 BINANCE_API_KEY / BINANCE_SECRET_KEY（请配置 web/.env 或环境变量）")
         code = 1
 
     env_web = ROOT / "web" / ".env"
@@ -63,13 +70,6 @@ def main() -> int:
     else:
         _fail(f"建议创建 {env_web}（见 web/.env.example）")
         code = 1
-
-    try:
-        from config.env_bootstrap import load_project_dotenv
-
-        load_project_dotenv()
-    except ImportError:
-        pass
 
     db_url = (os.environ.get("DATABASE_URL") or "").strip()
     if db_url:

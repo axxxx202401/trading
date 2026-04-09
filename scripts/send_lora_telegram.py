@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-从 binance/config.yaml 读取 Telegram，发送一条文本（LoRA 定时等脚本用）。
+从环境变量读取 Telegram，发送一条文本（LoRA 定时等脚本用）。
 
 用法:
   python3 scripts/send_lora_telegram.py "第一行内容"
@@ -31,8 +31,7 @@ def main() -> int:
     sys.path.insert(0, _ROOT)
     from engine.telegram_notifier import load_telegram_notifier
 
-    cfg = os.path.join(_ROOT, "binance", "config.yaml")
-    tg = load_telegram_notifier(cfg if os.path.isfile(cfg) else None)
+    tg = load_telegram_notifier()
     if not tg.enabled:
         print("send_lora_telegram: Telegram 未启用，跳过", file=sys.stderr)
         return 0

@@ -9,15 +9,15 @@ from sqlalchemy.orm import Session, joinedload
 
 from web.models import StrategyTemplate, SymbolStrategyBinding
 from web.services import trading_bot_service
-from web.services.config_yaml import load_yaml_raw
+from web.services.runtime_settings_service import get_merged_config
 
 
-def strategy_source_from_yaml(trading_root: Path) -> str:
-    """兼容读取 config 中的 strategy_source；运行时策略固定来自 PostgreSQL。"""
-    raw = load_yaml_raw(trading_root / "binance" / "config.yaml")
-    if not isinstance(raw, dict):
+def strategy_source_from_runtime(db: Session | None) -> str:
+    """从 trading_runtime_settings 读取 strategy_source。"""
+    if db is None:
         return "database"
-    return str(raw.get("strategy_source", "database")).strip().lower()
+    m = get_merged_config(db)
+    return str(m.get("strategy_source", "database")).strip().lower()
 
 
 def require_database_mode(trading_root: Path) -> str | None:
@@ -53,7 +53,8 @@ def _bind_out(b: SymbolStrategyBinding) -> dict[str, Any]:
 
 def snapshot(trading_root: Path, db: Session) -> dict[str, Any]:
     """只读：templates + bindings + 当前 strategy_source。"""
-    src = strategy_source_from_yaml(trading_root)
+    _ = trading_root
+    src = strategy_source_from_runtime(db)
     rows_t = db.query(StrategyTemplate).order_by(StrategyTemplate.id.asc()).all()
     rows_b = (
         db.query(SymbolStrategyBinding)

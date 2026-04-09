@@ -20,28 +20,48 @@
 | [docs/WEB_PANEL_DEV.md](docs/WEB_PANEL_DEV.md) | Web 控制台开发设计（Vue / PG / Redis / LLM） |
 | [docs/LLM_LOCAL.md](docs/LLM_LOCAL.md) | 本地 LLM / LoRA / oMLX |
 | [QUICKSTART.md](QUICKSTART.md) | 最短路径上手 |
+| [docs/INSTALL.md](docs/INSTALL.md) | 给他人安装：前置依赖与一键脚本说明 |
 
 ## 目录结构（摘要）
 
 ```
 trading/
 ├── main.py              # 进程入口（日志、Web/独立机器人）；核心逻辑在 engine/
+├── config/              # 环境加载、Telegram 环境块合并等
+├── utils/               # 纯函数工具（如持仓键 pos_key）
 ├── binance/             # 币安 REST / WS / 配置（config.yaml）
 ├── strategy/            # 多因子、profile、动态止盈、策略成长
 ├── engine/              # 行情、下单、监控、流水、Telegram
 ├── risk/                # 仓位、止损止盈、风控守卫
 ├── indicators/          # 技术指标
-├── llm/                   # oMLX 解说、学习日志、每日 LoRA 调度
-├── examples/             # 币安示例与分析脚本
-├── scripts/              # LoRA 训练/合并、热重载、launchd 示例
-└── data/                 # 流水、日志、LoRA 数据（勿提交密钥）
+├── backtest/            # 回测/走步相关脚本模块
+├── llm/                 # oMLX 解说、学习日志、每日 LoRA 调度
+├── web/                 # FastAPI 控制台 + Vue 前端（web/frontend）
+├── examples/            # 币安示例与分析脚本
+├── scripts/             # Shell/Python 运维与 LoRA 流水线
+├── tests/               # pytest
+├── docs/                # 文档
+└── data/                # 流水、日志、LoRA 数据（勿提交密钥）
 ```
 
 ## 快速开始
 
+**给他人新机器一键装依赖（venv + pip + 前端 build）**：
+
 ```bash
 cd /path/to/trading
+bash scripts/install.sh
+```
+
+然后编辑 `web/.env`（及必要时 `binance/config.yaml`），再 `bash scripts/start_web.sh`。前置与限制见 [docs/INSTALL.md](docs/INSTALL.md)。
+
+**手动分步**（与 CI 一致）：
+
+```bash
+cd /path/to/trading
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
+(cd web/frontend && npm ci && npm run build)
 # 复制并编辑 binance/config.yaml、web/.env（密钥勿提交仓库；分层见 docs/CONFIGURATION.md）
 bash scripts/start_web.sh
 ```

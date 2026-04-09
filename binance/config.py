@@ -1,14 +1,10 @@
 """
-币安 API 配置管理
-支持从环境变量、YAML 文件或直接传参加载
+币安 API 配置管理：仅从环境变量与构造函数参数加载（不再读取 YAML 文件）。
 """
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any
-
-import yaml
 
 
 class BinanceConfig:
@@ -25,16 +21,8 @@ class BinanceConfig:
         api_key: str | None = None,
         secret_key: str | None = None,
         testnet: bool | None = None,
-        config_file: str | None = None,
     ):
-        if config_file and Path(config_file).exists():
-            self._load_from_file(config_file)
-        else:
-            auto = self._find_config_file()
-            if auto:
-                self._load_from_file(auto)
-            else:
-                self._load_from_env()
+        self._load_from_env()
 
         if api_key:
             self.api_key = api_key
@@ -63,26 +51,11 @@ class BinanceConfig:
                     "testnet=true 且 extra_data_from_mainnet=true 时，必须配置 "
                     "mainnet_api_key / mainnet_secret_key（正式网密钥，仅拉取行情；"
                     "交易仍用 api_key/secret_key 连测试网）。"
-                    "若暂无正式网密钥，可设 extra_data_from_mainnet: false"
+                    "若暂无正式网密钥，可设 BINANCE_EXTRA_DATA_MAINNET=false"
                 )
 
-    def _find_config_file(self) -> str | None:
-        """自动查找 config.yaml"""
-        candidates = [
-            Path(__file__).parent / "config.yaml",
-            Path.cwd() / "binance" / "config.yaml",
-            Path.cwd() / "config.yaml",
-        ]
-        for p in candidates:
-            if p.exists():
-                return str(p)
-        return None
-
     def _apply_binance_env_overrides(self) -> None:
-        """
-        非空环境变量覆盖已从文件或 _load_from_env 读入的值。
-        便于密钥只放在 ``web/.env`` / 根 ``.env``，结构仍用 ``config.yaml``。
-        """
+        """非空环境变量覆盖已从 _load_from_env 读入的值。"""
         k = os.getenv("BINANCE_API_KEY", "").strip()
         if k:
             self.api_key = k
@@ -111,7 +84,7 @@ class BinanceConfig:
         elif dp in ("0", "false", "no", "off"):
             self.dual_position_mode = False
 
-    def _load_from_env(self):
+    def _load_from_env(self) -> None:
         self.api_key = os.getenv("BINANCE_API_KEY", "")
         self.secret_key = os.getenv("BINANCE_SECRET_KEY", "")
         self.testnet = os.getenv("BINANCE_TESTNET", "true").lower() == "true"
@@ -123,18 +96,6 @@ class BinanceConfig:
         self.dual_position_mode = (
             os.getenv("BINANCE_DUAL_POSITION", "false").lower() == "true"
         )
-
-    def _load_from_file(self, config_file: str):
-        with open(config_file, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
-        binance = cfg.get("binance", cfg)
-        self.api_key = binance.get("api_key", "")
-        self.secret_key = binance.get("secret_key", "")
-        self.testnet = binance.get("testnet", True)
-        self.extra_data_from_mainnet = binance.get("extra_data_from_mainnet", True)
-        self.mainnet_api_key = binance.get("mainnet_api_key", "")
-        self.mainnet_secret_key = binance.get("mainnet_secret_key", "")
-        self.dual_position_mode = bool(binance.get("dual_position_mode", False))
 
     @property
     def rest_url(self) -> str:

@@ -1,4 +1,4 @@
-"""PostgreSQL 策略模板与币种绑定 CRUD，并同步到 binance/config.yaml。"""
+"""PostgreSQL 策略模板与币种绑定 CRUD。"""
 from __future__ import annotations
 
 import logging
@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session, joinedload
 from web.deps import get_db_session, require_token
 from web.models import StrategyTemplate, SymbolStrategyBinding
 from web.services import trading_bot_service
-from web.services.config_yaml import load_yaml_raw
+from web.services.runtime_settings_service import get_merged_config
 from web.services.strategy_db_export import (
     activate_database_only_strategy_source,
     apply_db_strategies_to_config_yaml,
-    import_from_config_yaml_to_db,
+    import_strategy_dict_to_db,
 )
 from web.settings import get_settings
 
@@ -354,10 +354,9 @@ def apply_to_yaml(
     db: Session = Depends(get_db_session),
     _: str = Depends(require_token),
 ):
+    """兼容旧路径：等价于导出 DB 策略片段（不再写 YAML）。"""
     s = get_settings()
-    out = apply_db_strategies_to_config_yaml(db, s.trading_root)
-    out["warnings"] = out.get("warnings") or []
-    return out
+    return apply_db_strategies_to_config_yaml(db, s.trading_root)
 
 
 @router.post("/apply-and-restart")
@@ -368,15 +367,12 @@ def apply_and_restart(
     """
     一键生效策略（纯数据库模式）：
     仅在 strategy_source=database 时可用，直接重启内嵌机器人（重新 load_bot_runtime）。
-    不再向 YAML 写回 strategies/symbol_*，避免与数据库双写。
+    不再写 YAML；策略仅来自 PostgreSQL。
     """
-    s = get_settings()
-    raw = load_yaml_raw(s.trading_root / "binance" / "config.yaml")
-    src = "yaml"
-    if isinstance(raw, dict):
-        src = str(raw.get("strategy_source", "yaml")).strip().lower()
+    m = get_merged_config(db)
+    src = str(m.get("strategy_source", "database")).strip().lower()
     if src != "database":
-        raise HTTPException(400, "当前不是 database 模式。请先执行迁移到纯数据库策略。")
+        raise HTTPException(400, "当前不是 database 模式。请先执行「迁移到纯数据库策略」。")
     out: dict[str, Any] = {
         "ok": True,
         "strategy_source": src,
@@ -390,10 +386,10 @@ def apply_and_restart(
 
 
 class MigrateToDatabaseBody(BaseModel):
-    """一键迁移到纯数据库策略。"""
+    """一键迁移到纯数据库策略（字段已废弃，保留兼容）。"""
 
-    import_from_yaml_first: bool = True
-    strip_yaml_keys: bool = True
+    import_from_yaml_first: bool = False
+    strip_yaml_keys: bool = False
 
 
 @router.post("/migrate-to-database-and-restart")
@@ -426,25 +422,30 @@ def migrate_to_database_and_restart(
         raise HTTPException(500, str(e)) from e
 
 
-@router.post("/import-from-yaml")
-def import_from_yaml(
+class ImportStrategyJsonBody(BaseModel):
+    """与旧版 config 根结构一致的字典（strategies / symbol_strategies / symbol_overrides 等）。"""
+
+    config: dict[str, Any]
+
+
+@router.post("/import-from-json")
+def import_from_json(
+    body: ImportStrategyJsonBody,
     db: Session = Depends(get_db_session),
     _: str = Depends(require_token),
 ):
-    s = get_settings()
     try:
-        r = import_from_config_yaml_to_db(db, s.trading_root)
-        return r
+        return import_strategy_dict_to_db(db, body.config if isinstance(body.config, dict) else {})
     except Exception as e:
         db.rollback()
         raise HTTPException(500, str(e)) from e
 
 
 class ActivateDatabaseSourceBody(BaseModel):
-    """启用「策略仅来自 PostgreSQL」：写 strategy_source: database，可选从 YAML 导入后删除策略段。"""
+    """启用「策略仅来自 PostgreSQL」：写 strategy_source: database。"""
 
-    import_from_yaml_first: bool = True
-    strip_yaml_keys: bool = True
+    import_from_yaml_first: bool = False
+    strip_yaml_keys: bool = False
 
 
 @router.post("/activate-database-source")
@@ -453,7 +454,7 @@ def activate_database_source(
     db: Session = Depends(get_db_session),
     _: str = Depends(require_token),
 ):
-    """先把 YAML 策略同步进库（可选），再在 config.yaml 设置 strategy_source: database 并可选移除 strategies/symbol_* 等键。"""
+    """将运行时 strategy_source 设为 database（仅存 PostgreSQL）。"""
     s = get_settings()
     try:
         return activate_database_only_strategy_source(

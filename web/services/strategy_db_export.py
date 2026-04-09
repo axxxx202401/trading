@@ -1,4 +1,4 @@
-"""将 PostgreSQL 中的策略模板与币种绑定导出为 config.yaml 片段（symbol_strategies 模式）。"""
+"""将 PostgreSQL 中的策略模板与币种绑定导出为与旧版 YAML 等价的片段 dict（symbol_strategies 模式）。"""
 from __future__ import annotations
 
 from decimal import Decimal
@@ -6,8 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
-
-from web.services.config_yaml import backup_and_write, load_yaml_raw
 
 
 def _deep_merge_dict(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
@@ -97,40 +95,20 @@ def _strategies_block_from_templates(templates: list[Any]) -> dict[str, Any]:
 
 
 def apply_db_strategies_to_config_yaml(session: Session, trading_root: Path) -> dict[str, Any]:
-    """合并写入 binance/config.yaml，保留 binance/telegram/llm 等。"""
-    path = trading_root / "binance" / "config.yaml"
-    cfg = load_yaml_raw(path)
-    if not isinstance(cfg, dict):
-        cfg = {}
-
+    """兼容旧端点名：不再写文件，仅返回 DB 导出的 patch 与警告。"""
     patch, warnings = build_yaml_patch_from_db(session)
-
-    write_patch = {k: v for k, v in patch.items() if not str(k).startswith("__")}
-
-    if write_patch.get("symbol_strategies"):
-        for k, v in write_patch.items():
-            cfg[k] = v
-    else:
-        for k in ("symbol_strategies", "symbol_overrides", "symbols"):
-            cfg.pop(k, None)
-        if "strategies" in write_patch:
-            cfg["strategies"] = write_patch["strategies"]
-
-    bak = backup_and_write(path, cfg)
     return {
         "ok": True,
-        "backup": bak,
         "warnings": warnings,
-        "path": str(path),
+        "patch": patch,
+        "note": "策略权威在 PostgreSQL；本接口不再写入 config.yaml",
     }
 
 
-def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[str, Any]:
-    """从 config.yaml 导入到 DB：支持 symbol_strategies 模式或 legacy 双策略。"""
+def import_strategy_dict_to_db(session: Session, raw: dict[str, Any]) -> dict[str, Any]:
+    """从策略配置 dict（旧版 YAML 根结构）导入到 DB。"""
     from web.models import StrategyTemplate, SymbolStrategyBinding
 
-    path = trading_root / "binance" / "config.yaml"
-    raw = load_yaml_raw(path)
     if not isinstance(raw, dict):
         raw = {}
 
@@ -138,7 +116,6 @@ def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[
     swing_c = strategies.get("swing") if isinstance(strategies.get("swing"), dict) else {}
     scalp_c = strategies.get("scalp") if isinstance(strategies.get("scalp"), dict) else {}
 
-    # upsert 两个模板（按名称唯一）
     def upsert_template(name: str, kind: str, params: dict[str, Any]) -> StrategyTemplate:
         t = session.query(StrategyTemplate).filter(StrategyTemplate.name == name).one_or_none()
         if t is None:
@@ -150,8 +127,8 @@ def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[
         session.flush()
         return t
 
-    swing_tpl = upsert_template("Swing（自 YAML）", "swing", dict(swing_c))
-    scalp_tpl = upsert_template("Scalp（自 YAML）", "scalp", dict(scalp_c))
+    swing_tpl = upsert_template("Swing（自导入）", "swing", dict(swing_c))
+    scalp_tpl = upsert_template("Scalp（自导入）", "scalp", dict(scalp_c))
 
     session.query(SymbolStrategyBinding).delete(synchronize_session=False)
 
@@ -182,7 +159,6 @@ def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[
             )
             session.add(b)
     else:
-        # legacy：用默认三币，BTC→swing，ETH/SOL→scalp
         default_map = [("BTCUSDT", swing_tpl), ("ETHUSDT", scalp_tpl), ("SOLUSDT", scalp_tpl)]
         for i, (sym, tpl) in enumerate(default_map):
             cap = (tpl.params or {}).get("capital") or (4000 if tpl.base_kind == "swing" else 1000)
@@ -205,14 +181,11 @@ def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[
     }
 
 
-def _normalize_symbols_list(raw: Any) -> list[str]:
-    if raw is None:
-        return []
-    if isinstance(raw, str):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return []
-    return [str(x).strip().upper() for x in raw if str(x).strip()]
+def import_from_config_yaml_to_db(session: Session, trading_root: Path) -> dict[str, Any]:
+    """已废弃：请使用 import_strategy_dict_to_db 并传入 JSON 对象。"""
+    raise RuntimeError(
+        "已不再从 config.yaml 导入；请通过 POST /strategy-db/import-from-json 上传策略 JSON",
+    )
 
 
 def activate_database_only_strategy_source(
@@ -223,24 +196,27 @@ def activate_database_only_strategy_source(
     strip_yaml_keys: bool,
 ) -> dict[str, Any]:
     """
-    将 config.yaml 中 strategy_source 设为 database，交易进程将仅从 PostgreSQL 读策略。
-    可选：先把当前 YAML 中的 strategies / symbol_* 导入数据库；可选：从 YAML 删除这些键（保留 binance/telegram/llm 等）。
+    将 strategy_source 设为 database（写入 trading_runtime_settings）。
+    import_from_yaml_first / strip_yaml_keys 已废弃，忽略。
     """
-    path = trading_root / "binance" / "config.yaml"
-    if import_from_yaml_first:
-        import_from_config_yaml_to_db(session, trading_root)
-    cfg = load_yaml_raw(path)
-    if not isinstance(cfg, dict):
-        cfg = {}
-    cfg["strategy_source"] = "database"
-    if strip_yaml_keys:
-        for k in ("strategies", "symbols", "symbol_strategies", "symbol_overrides"):
-            cfg.pop(k, None)
-    bak = backup_and_write(path, cfg)
+    _ = trading_root
+    _ = import_from_yaml_first
+    _ = strip_yaml_keys
+    from web.services.runtime_settings_service import update_merged_config
+
+    update_merged_config(session, {"strategy_source": "database"})
     return {
         "ok": True,
-        "backup": bak,
-        "path": str(path),
-        "stripped_strategy_keys": strip_yaml_keys,
-        "imported_from_yaml_first": import_from_yaml_first,
+        "strategy_source": "database",
+        "note": "策略仅来自 PostgreSQL；已不再修改 YAML 文件",
     }
+
+
+def _normalize_symbols_list(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip().upper() for x in raw if str(x).strip()]

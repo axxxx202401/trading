@@ -1,12 +1,7 @@
-"""读写 binance/config.yaml；密钥空字符串表示不覆盖。"""
+"""敏感键脱敏与 dict 深度合并（历史文件名保留；已不再读写 YAML）。"""
 from __future__ import annotations
 
-import shutil
-from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
-
-from ruamel.yaml import YAML
 
 SENSITIVE_KEYS: set[str] = {
     "api_key",
@@ -16,20 +11,6 @@ SENSITIVE_KEYS: set[str] = {
     "bot_token",
     "omlx_api_key",
 }
-
-
-def _yaml() -> YAML:
-    y = YAML()
-    y.preserve_quotes = True
-    y.indent(mapping=2, sequence=4, offset=2)
-    return y
-
-
-def load_yaml_raw(path: Path) -> Any:
-    if not path.is_file():
-        return {}
-    with open(path, encoding="utf-8") as f:
-        return _yaml().load(f) or {}
 
 
 def mask_secrets(obj: Any, parent_key: str = "") -> Any:
@@ -62,17 +43,3 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
                     continue
             out[k] = v
     return out
-
-
-def backup_and_write(path: Path, data: Any) -> str:
-    if path.is_file():
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        bak = path.with_suffix(path.suffix + f".bak.{ts}")
-        shutil.copy2(path, bak)
-        backup_name = str(bak)
-    else:
-        backup_name = ""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        _yaml().dump(data, f)
-    return backup_name

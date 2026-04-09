@@ -1,10 +1,10 @@
 """
 根据 PostgreSQL ``trade_journal_events`` 中的平仓结果，在安全边界内微调各策略的打分门槛（运行时生效），
-实现「吸取教训、持续改进」的闭环；不修改 config.yaml 原文，增量存在独立 JSON。
+实现「吸取教训、持续改进」的闭环；增量存在独立 JSON。
 
 数据源：``engine/trade_journal_pg.fetch_journal_rows_for_analytics``（不再读取 CSV）。
 
-启用：binance/config.yaml 顶层 strategy_growth.enabled: true。需 ``DATABASE_URL``。
+启用：``trading_runtime_settings.config`` 中 ``strategy_growth.enabled``。需 ``DATABASE_URL``。
 
 详见 docs/TRADE_JOURNAL_DB.md。
 """
@@ -27,7 +27,7 @@ class GrowthConfig:
     enabled: bool = False
     interval_sec: int = 21_600
     state_path: str = "data/strategy_growth_state.json"
-    # 已废弃：分析仅读 PostgreSQL；保留字段仅为兼容旧版 config.yaml
+    # 已废弃：分析仅读 PostgreSQL；保留字段仅为兼容旧配置结构
     journal_path: str = ""
     min_close_trades: int = 12
     recent_days: float = 45.0
@@ -98,17 +98,6 @@ class GrowthConfig:
         merged = asdict(cls())
         merged.update(kw)
         return cls(**merged)
-
-
-def load_growth_config(yaml_path: str) -> GrowthConfig:
-    try:
-        import yaml
-        with open(yaml_path, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
-    except Exception as e:
-        logger.warning("读取 strategy_growth 配置失败: %s", e)
-        return GrowthConfig()
-    return GrowthConfig.from_yaml_dict(cfg.get("strategy_growth"))
 
 
 def _per_strategy_close_stats(

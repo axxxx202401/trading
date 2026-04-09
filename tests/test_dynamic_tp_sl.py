@@ -5,6 +5,7 @@ from strategy.dynamic_tp import (
     clamp_averaging_leg_vs_main_tp,
     compute_averaging_leg_take_profit,
     compute_dynamic_averaging_params,
+    compute_dynamic_dca_qty_fraction_and_mark_factor,
     compute_stop_loss_atr_mult,
     compute_tp_from_signal,
 )
@@ -77,6 +78,36 @@ def test_dynamic_averaging_strong_trend_against_short_tightens() -> None:
     )
     assert t_lo >= t_neutral
     assert q_lo <= q_neutral
+
+
+def test_dynamic_dca_qty_shrinks_with_deeper_loss_and_larger_position() -> None:
+    """浮亏越深、相对首笔仓位越大 → 补仓比例应更小；标价因子略 >1（保守滑点）。"""
+    base = dict(
+        direction="LONG",
+        base_trigger_atr_mult=0.75,
+        base_qty_fraction=0.35,
+        atr_value=1000.0,
+        entry_price=70000.0,
+        current_price=69500.0,
+        adx_val=20.0,
+        plus_di=22.0,
+        minus_di=22.0,
+        averaging_count=1,
+        base_qty=1.0,
+    )
+    q_small_loss, m1 = compute_dynamic_dca_qty_fraction_and_mark_factor(
+        **base,
+        pnl_pct=-0.008,
+        current_qty=1.5,
+    )
+    q_deep_loss, m2 = compute_dynamic_dca_qty_fraction_and_mark_factor(
+        **base,
+        pnl_pct=-0.055,
+        current_qty=1.5,
+    )
+    assert q_deep_loss < q_small_loss
+    assert 1.0 < m1 <= 1.004
+    assert 1.0 < m2 <= 1.004
 
 
 def test_dynamic_averaging_chop_easier_trigger() -> None:

@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
-
-from utils_pos_key import pos_key, sym_from_key
+import time as time_mod
+from typing import TYPE_CHECKING, Any
 
 from binance.client import BinanceClient
 from engine.active_manager import Action, PositionContext, build_context, decide
@@ -17,15 +16,22 @@ from indicators.trend import adx, atr
 from risk.correlation import CorrelationManager
 from risk.guard import RiskGuard
 from risk.position import PositionSizer
-from risk.sl_tp_sanity import format_issues, has_critical_issues, validate_sl_tp
+from risk.sl_tp_sanity import (
+    format_issues,
+    has_critical_issues,
+    should_skip_sl_tp_rehang,
+    validate_sl_tp,
+)
 from risk.stop_loss import StopLossManager
 from strategy.dynamic_tp import (
-    compute_dynamic_averaging_params,
+    compute_dynamic_dca_qty_fraction_and_mark_factor,
     compute_stop_loss_atr_mult,
     compute_tp_from_signal,
     generate_tp_plan,
+    resolve_min_tp1_profit_fee_mult,
 )
 from strategy.profile import TradingProfile
+from utils.pos_key import dir_from_key, pos_key, sym_from_key
 
 
 def _profile_sl_tp_anchors_differ(a: TradingProfile, b: TradingProfile) -> bool:
@@ -143,13 +149,53 @@ class StrategyInstance:
         self.time_filter = TimeFilter(enabled=profile.use_time_filter)
         self._time_filter_refresh_ts: float = 0
         self._sl_tp_correction_cooldown: dict[str, float] = {}
+        # 任意「参数调整重挂」最小间隔（秒），缓和 安全网更新 ↔ 合理性校验 抢撤单
+        self._sl_tp_resync_cooldown_until: dict[str, float] = {}
+        self._sl_tp_resync_min_interval_sec: float = 75.0
+        # symbol -> (unix_ts, 平仓参考价, 方向)，用于「短时同向近价再开」拦截
+        self._reentry_last_flat: dict[str, tuple[float, float, str]] = {}
 
     def _on_position_closed(self, pk: str) -> None:
         """仓位关闭回调：释放该方向的 coordinator 锁。"""
-        from utils_pos_key import dir_from_key
-        self.coordinator.release(
-            sym_from_key(pk), position_side=dir_from_key(pk),
-        )
+        sym = sym_from_key(pk)
+        d = dir_from_key(pk)
+        self.coordinator.release(sym, position_side=d)
+        self._sl_tp_resync_cooldown_until.pop(pk, None)
+        if d:
+            px = self.data_feed.get_current_price(sym)
+            if px and float(px) > 0:
+                self._reentry_last_flat[sym] = (time_mod.time(), float(px), d)
+
+    def _check_reentry_churn_guard(
+        self, symbol: str, direction: str, entry_price: float
+    ) -> tuple[bool, str]:
+        """平仓后短时内同向且入场价与上次平仓价过近则拦截开仓。"""
+        p = self.profile
+        cd = int(getattr(p, "reentry_churn_cooldown_sec", 0) or 0)
+        bps_min = float(getattr(p, "reentry_churn_min_bps", 12.0) or 0)
+        if cd <= 0:
+            return False, ""
+        rec = self._reentry_last_flat.get(symbol)
+        if not rec:
+            return False, ""
+        ts, ref_px, prev_dir = rec
+        if prev_dir != direction:
+            return False, ""
+        ep = entry_price
+        if ep <= 0:
+            cur = self.data_feed.get_current_price(symbol)
+            ep = float(cur) if cur and cur > 0 else 0.0
+        if ref_px <= 0 or ep <= 0:
+            return False, ""
+        age = time_mod.time() - ts
+        spread_bps = abs(ep - ref_px) / ref_px * 10000.0
+        if age < float(cd) and spread_bps < bps_min:
+            remain = max(0.0, float(cd) - age)
+            return True, (
+                f"跳过开仓: 平仓后{age:.0f}s 内再开同向，价差仅{spread_bps:.1f}bps "
+                f"< {bps_min:.0f}bps（防刷手续费），需再等约{remain:.0f}s 或拉开价差"
+            )
+        return False, ""
 
     def scan_all(self) -> None:
         """扫描所有交易对"""
@@ -468,6 +514,15 @@ class StrategyInstance:
                 )
                 return
 
+        direction = "LONG" if sig.score > 0 else "SHORT"
+        ep_for_churn = float(sig.price) if sig.price and float(sig.price) > 0 else 0.0
+        block_churn, churn_reason = self._check_reentry_churn_guard(
+            symbol, direction, ep_for_churn
+        )
+        if block_churn:
+            self.logger.info("%s %s %s", self.tag, symbol, churn_reason)
+            return
+
         risk_mult = self.guard.risk_multiplier
         if sig.is_strong and self.profile.strong_signal_risk_boost > 1.0:
             risk_mult *= self.profile.strong_signal_risk_boost
@@ -486,6 +541,9 @@ class StrategyInstance:
             atr_pct_for_plan = atr_val / ep if atr_val > 0 else 0.015
             atr_pctile_approx = min(100.0, max(0.0, atr_pct_for_plan / 0.04 * 100))
 
+            fee_mult = self._resolved_min_tp1_profit_fee_mult(
+                symbol, atr_val, float(sig.price), adx_for_sl,
+            )
             tp_plan_obj = generate_tp_plan(
                 adx_val=adx_for_sl,
                 atr_pctile=atr_pctile_approx,
@@ -500,9 +558,12 @@ class StrategyInstance:
                 symbol=symbol,
                 strategy_style=getattr(self.profile, "strategy_style", "swing"),
                 fee_round_trip_pct=self.profile.fee_assume_round_trip_pct,
-                min_tp1_profit_fee_mult=self.profile.min_tp1_profit_fee_mult,
+                min_tp1_profit_fee_mult=fee_mult,
                 dca_max_adds=self.profile.averaging_max_adds if self.profile.use_position_averaging else 0,
                 dca_trigger_atr_mult=self.profile.averaging_trigger_atr_mult,
+                position_scale=1.0,
+                averaging_layers=0,
+                unrealized_pnl_pct=None,
             )
             sl_mult = tp_plan_obj.sl_atr_mult
             tp_ratio = tp_plan_obj.effective_tp_ratio
@@ -570,7 +631,9 @@ class StrategyInstance:
             tp1_close_fraction=tp1_frac,
             min_order_notional_usdt=self.profile.min_order_notional_usdt,
             fee_assume_round_trip_pct=self.profile.fee_assume_round_trip_pct,
-            min_tp1_profit_fee_mult=self.profile.min_tp1_profit_fee_mult,
+            min_tp1_profit_fee_mult=self._resolved_min_tp1_profit_fee_mult(
+                symbol, atr_val, float(sig.price), adx_for_sl,
+            ),
             max_risk_pct_of_capital=self.profile.max_risk_pct_of_capital,
             max_risk_usdt_per_trade=self.profile.max_risk_usdt_per_trade,
             risk_multiplier=risk_mult,
@@ -698,7 +761,7 @@ class StrategyInstance:
         add_qty = base_qty * p.scale_in_qty_fraction
 
         sl_mult, tp_r = self._compute_sl_tp_for_action(
-            symbol, sig, plan.entry_price, atr_val, adx_val,
+            symbol, sig, plan.entry_price, atr_val, adx_val, pk=pk,
         )
 
         ok = self.executor.add_to_position(
@@ -747,31 +810,50 @@ class StrategyInstance:
             if adx_result:
                 _, plus_di, minus_di = adx_result
 
-        _trig_mult = float(p.averaging_trigger_atr_mult)
-        qty_frac = float(p.averaging_qty_fraction)
+        base_qty = float(info.get("base_qty", plan.quantity))
         if getattr(p, "use_dynamic_averaging", True):
-            _trig_mult, qty_frac = compute_dynamic_averaging_params(
+            qty_frac, mark_m = compute_dynamic_dca_qty_fraction_and_mark_factor(
                 plan.direction,
                 p.averaging_trigger_atr_mult,
                 p.averaging_qty_fraction,
                 atr_val,
                 plan.entry_price,
+                ctx.current_price,
                 adx_val,
                 plus_di,
                 minus_di,
+                pnl_pct=ctx.pnl_pct,
+                averaging_count=ctx.averaging_count,
+                base_qty=base_qty,
+                current_qty=ctx.quantity,
             )
+            mark_px = float(ctx.current_price) * mark_m
+        else:
+            qty_frac = float(p.averaging_qty_fraction)
+            mark_px = float(ctx.current_price)
+            mark_m = 1.0
 
-        base_qty = float(info.get("base_qty", plan.quantity))
         add_qty = base_qty * qty_frac
 
         sl_mult, tp_r = self._compute_sl_tp_for_action(
-            symbol, sig, plan.entry_price, atr_val, adx_val,
+            symbol, sig, plan.entry_price, atr_val, adx_val, pk=pk,
+        )
+
+        self.logger.info(
+            "%s %s DCA 执行: qty_frac=%.4f base_qty=%.6f add_qty≈%.6f 标价=%.6f×mark_m=%.6f",
+            self.tag,
+            pk,
+            qty_frac,
+            base_qty,
+            add_qty,
+            ctx.current_price,
+            mark_m,
         )
 
         ok = self.executor.add_to_position(
             symbol,
             add_qty,
-            ctx.current_price,
+            mark_px,
             atr_val,
             p,
             strategy_name=self.profile.strategy_key,
@@ -904,8 +986,61 @@ class StrategyInstance:
         self._update_safety_net_after_action(pk, ctx)
 
     # ---------------------------------------------------------------
+    # 辅助: 多档 TP 与仓位/补仓层数/浮亏
+    # ---------------------------------------------------------------
+
+    def _tp_plan_pos_kwargs(self, pk: str | None, symbol: str) -> dict[str, Any]:
+        """传给 generate_tp_plan：相对首笔仓位、已补仓次数、标价浮盈亏。"""
+        if not pk:
+            return {"position_scale": 1.0, "averaging_layers": 0, "unrealized_pnl_pct": None}
+        info = self.executor._active_orders.get(pk)
+        if not info or "plan" not in info:
+            return {"position_scale": 1.0, "averaging_layers": 0, "unrealized_pnl_pct": None}
+        plan = info["plan"]
+        base = float(info.get("base_qty", plan.quantity))
+        scale = float(plan.quantity) / max(1e-12, base)
+        layers = int(info.get("averaging_count", 0))
+        px = self.data_feed.get_current_price(symbol)
+        ep = float(plan.entry_price)
+        pnl: float | None = None
+        if ep > 0 and px > 0:
+            if plan.direction == "LONG":
+                pnl = (px - ep) / ep
+            else:
+                pnl = (ep - px) / ep
+        return {
+            "position_scale": scale,
+            "averaging_layers": layers,
+            "unrealized_pnl_pct": pnl,
+        }
+
+    def _note_sl_tp_resync(self, pk: str) -> None:
+        self._sl_tp_resync_cooldown_until[pk] = (
+            time_mod.time() + self._sl_tp_resync_min_interval_sec
+        )
+
+    # ---------------------------------------------------------------
     # 辅助: 统一计算 SL/TP 参数
     # ---------------------------------------------------------------
+
+    def _resolved_min_tp1_profit_fee_mult(
+        self,
+        symbol: str,
+        atr_val: float,
+        entry_price: float,
+        adx_val: float | None,
+    ) -> float:
+        p = self.profile
+        ep = max(float(entry_price), 1e-9)
+        atr_pct = (atr_val / ep) if atr_val > 0 else 0.015
+        return resolve_min_tp1_profit_fee_mult(
+            float(p.min_tp1_profit_fee_mult),
+            strategy_style=getattr(p, "strategy_style", "swing"),
+            symbol=symbol,
+            atr_pct=atr_pct,
+            adx_val=adx_val,
+            enabled=getattr(p, "dynamic_min_tp1_fee_mult", True),
+        )
 
     def _compute_sl_tp_for_action(
         self,
@@ -914,6 +1049,7 @@ class StrategyInstance:
         entry_price: float,
         atr_val: float,
         adx_val: float | None,
+        pk: str | None = None,
     ) -> tuple[float, float]:
         """根据当前行情计算 SL 倍数和 TP ratio。"""
         p = self.profile
@@ -921,6 +1057,9 @@ class StrategyInstance:
         if getattr(p, "dynamic_tp_levels_enabled", True):
             ep = float(entry_price) if entry_price > 0 else 1.0
             atr_pctile = min(100.0, max(0.0, (atr_val / ep) / 0.04 * 100))
+            fee_mult = self._resolved_min_tp1_profit_fee_mult(
+                symbol, atr_val, float(entry_price), adx_val,
+            )
             tp_plan = generate_tp_plan(
                 adx_val=adx_val,
                 atr_pctile=atr_pctile,
@@ -935,9 +1074,10 @@ class StrategyInstance:
                 symbol=symbol,
                 strategy_style=getattr(p, "strategy_style", "swing"),
                 fee_round_trip_pct=p.fee_assume_round_trip_pct,
-                min_tp1_profit_fee_mult=p.min_tp1_profit_fee_mult,
+                min_tp1_profit_fee_mult=fee_mult,
                 dca_max_adds=p.averaging_max_adds if p.use_position_averaging else 0,
                 dca_trigger_atr_mult=p.averaging_trigger_atr_mult,
+                **self._tp_plan_pos_kwargs(pk, symbol),
             )
             return tp_plan.sl_atr_mult, tp_plan.effective_tp_ratio
 
@@ -963,6 +1103,14 @@ class StrategyInstance:
         self, pk: str, ctx: PositionContext,
     ) -> None:
         """部分止盈/收紧SL后更新交易所条件单。"""
+        now = time_mod.time()
+        if now < self._sl_tp_resync_cooldown_until.get(pk, 0):
+            self.logger.debug(
+                "%s 安全网更新跳过: %s 距上次重挂未超过 %.0fs",
+                self.tag, pk, self._sl_tp_resync_min_interval_sec,
+            )
+            return
+
         info = self.executor._active_orders.get(pk)
         if not info or "plan" not in info:
             return
@@ -972,17 +1120,61 @@ class StrategyInstance:
         if not state:
             return
 
+        from binance.utils import get_precision
+
+        prec = get_precision(ctx.symbol)
+        buf = self.data_feed.get_buffer(ctx.symbol, self.profile.main_interval)
+        atr_val = (
+            atr(buf.highs, buf.lows, buf.closes, 14)
+            if buf and buf.size >= 15
+            else None
+        )
+        if atr_val is None or atr_val <= 0:
+            atr_val = abs(float(plan.entry_price)) * 0.015
+
+        old_sl = float(plan.stop_loss_price)
+        old_tp = float(plan.take_profit_price)
+
+        new_sl = round(float(state.stop_loss), prec["price"])
+        if state.is_multi_tier and state.next_tier:
+            new_tp = round(float(state.next_tier.price), prec["price"])
+        else:
+            new_tp = round(float(state.take_profit_1), prec["price"])
+
+        if should_skip_sl_tp_rehang(
+            float(plan.entry_price),
+            old_sl,
+            new_sl,
+            old_tp,
+            new_tp,
+            float(atr_val),
+            entry_frac=self.profile.sl_tp_rehang_skip_entry_frac,
+            atr_mult=self.profile.sl_tp_rehang_skip_atr_mult,
+            abs_floor=self.profile.sl_tp_rehang_skip_abs_floor,
+        ):
+            plan.stop_loss_price = new_sl
+            plan.take_profit_price = new_tp
+            self.logger.info(
+                "%s %s 安全网: 与挂单差异在跳过重挂阈值内，仅同步内存 SL/TP",
+                self.tag,
+                ctx.symbol,
+            )
+            return
+
+        plan.stop_loss_price = new_sl
+        plan.take_profit_price = new_tp
+
         try:
-            self.client.cancel_all_orders(ctx.symbol)
+            self.executor._cancel_orders_for_slot(ctx.symbol, plan.direction)
         except Exception as e:
             self.logger.warning("%s 更新安全网撤单: %s", ctx.symbol, e)
 
-        plan.stop_loss_price = state.stop_loss
         self.executor._place_stop_orders_after_open(
             plan,
             sl_tp_kind="resync",
             sl_tp_extra_lines=["原因: 主动管理动作后更新安全网"],
         )
+        self._note_sl_tp_resync(pk)
 
     def _get_current_positions_map(self) -> dict[str, str]:
         """返回当前所有持仓的 {symbol: direction} 映射（含所有策略实例）。"""
@@ -1041,13 +1233,23 @@ class StrategyInstance:
             )
 
             if has_critical_issues(issues) or len(issues) >= 2:
-                self._correct_position_sl_tp(pk, state, buf, atr_val)
-                self._sl_tp_correction_cooldown[pk] = now + 300
+                outcome = self._correct_position_sl_tp(pk, state, buf, atr_val)
+                if outcome == "skipped":
+                    self._sl_tp_correction_cooldown[pk] = now + 720
+                elif outcome == "rehung":
+                    self._sl_tp_correction_cooldown[pk] = now + 300
+                else:
+                    self._sl_tp_correction_cooldown[pk] = now + 120
             else:
                 self._sl_tp_correction_cooldown[pk] = now + 120
 
-    def _correct_position_sl_tp(self, pk: str, state, buf, atr_val: float) -> None:
-        """用动态多档系统重新生成合理的 SL/TP 并替换交易所条件单。"""
+    def _correct_position_sl_tp(self, pk: str, state, buf, atr_val: float) -> str:
+        """用动态多档系统重新生成合理的 SL/TP 并替换交易所条件单。返回 skipped / rehung / failed。"""
+        now = time_mod.time()
+        if now < self._sl_tp_resync_cooldown_until.get(pk, 0):
+            self.logger.debug("%s SL/TP 合理性修正跳过: 重挂冷却中", pk)
+            return "skipped"
+
         symbol = sym_from_key(pk)
         adx_result = adx(buf.highs, buf.lows, buf.closes, 14)
         adx_val: float | None = None
@@ -1063,6 +1265,9 @@ class StrategyInstance:
         is_strong = sig.is_strong if sig else False
 
         if getattr(self.profile, "dynamic_tp_levels_enabled", True):
+            fee_mult = self._resolved_min_tp1_profit_fee_mult(
+                symbol, atr_val, float(state.entry_price), adx_val,
+            )
             tp_plan = generate_tp_plan(
                 adx_val=adx_val,
                 atr_pctile=atr_pctile_approx,
@@ -1077,9 +1282,10 @@ class StrategyInstance:
                 symbol=symbol,
                 strategy_style=getattr(self.profile, "strategy_style", "swing"),
                 fee_round_trip_pct=self.profile.fee_assume_round_trip_pct,
-                min_tp1_profit_fee_mult=self.profile.min_tp1_profit_fee_mult,
+                min_tp1_profit_fee_mult=fee_mult,
                 dca_max_adds=self.profile.averaging_max_adds if self.profile.use_position_averaging else 0,
                 dca_trigger_atr_mult=self.profile.averaging_trigger_atr_mult,
+                **self._tp_plan_pos_kwargs(pk, symbol),
             )
             sl_mult = tp_plan.sl_atr_mult
             tp_ratio = tp_plan.effective_tp_ratio
@@ -1096,6 +1302,31 @@ class StrategyInstance:
             prec = get_precision(symbol)
             new_sl = round(new_sl, prec["price"])
             new_tp = round(new_tp, prec["price"])
+
+            old_tp = (
+                state.next_tier.price
+                if (state.is_multi_tier and state.next_tier)
+                else state.take_profit_1
+            )
+            if should_skip_sl_tp_rehang(
+                float(state.entry_price),
+                float(state.stop_loss),
+                float(new_sl),
+                float(old_tp),
+                float(new_tp),
+                float(atr_val),
+                entry_frac=self.profile.sl_tp_rehang_skip_entry_frac,
+                atr_mult=self.profile.sl_tp_rehang_skip_atr_mult,
+                abs_floor=self.profile.sl_tp_rehang_skip_abs_floor,
+            ):
+                self.logger.info(
+                    "%s %s SL/TP 合理性修正: 新价与当前几乎一致 (|ΔSL|=%.4f |ΔTP|=%.4f)，跳过重挂",
+                    self.tag,
+                    symbol,
+                    abs(new_sl - state.stop_loss),
+                    abs(new_tp - old_tp),
+                )
+                return "skipped"
 
             self.logger.info(
                 "%s %s SL/TP 自动修正: SL %.2f→%.2f TP %.2f→%.2f (%s %d档)",
@@ -1123,7 +1354,7 @@ class StrategyInstance:
                 plan.tp_plan = tp_plan
 
             try:
-                self.client.cancel_all_orders(symbol)
+                self.executor._cancel_orders_for_slot(symbol, state.direction)
             except Exception as e:
                 self.logger.warning("%s 修正前撤单: %s", symbol, e)
 
@@ -1135,11 +1366,16 @@ class StrategyInstance:
 
             if ok:
                 self.logger.info("%s SL/TP 自动修正完成", symbol)
-            else:
-                self.logger.error("%s SL/TP 自动修正挂单失败", symbol)
+                self._note_sl_tp_resync(pk)
+                return "rehung"
+            self.logger.error("%s SL/TP 自动修正挂单失败", symbol)
+            return "failed"
         else:
             ep = float(state.entry_price) if state.entry_price > 0 else 1.0
             atr_pctile_fb = min(100.0, max(0.0, (atr_val / ep) / 0.04 * 100))
+            fee_mult_fb = self._resolved_min_tp1_profit_fee_mult(
+                symbol, atr_val, float(state.entry_price), adx_val,
+            )
             tp_plan_fb = generate_tp_plan(
                 adx_val=adx_val,
                 atr_pctile=atr_pctile_fb,
@@ -1154,9 +1390,10 @@ class StrategyInstance:
                 symbol=symbol,
                 strategy_style=getattr(self.profile, "strategy_style", "swing"),
                 fee_round_trip_pct=self.profile.fee_assume_round_trip_pct,
-                min_tp1_profit_fee_mult=self.profile.min_tp1_profit_fee_mult,
+                min_tp1_profit_fee_mult=fee_mult_fb,
                 dca_max_adds=self.profile.averaging_max_adds if self.profile.use_position_averaging else 0,
                 dca_trigger_atr_mult=self.profile.averaging_trigger_atr_mult,
+                **self._tp_plan_pos_kwargs(pk, symbol),
             )
             self.executor.resync_sl_tp_from_profile(
                 pk, self.profile, float(atr_val), adx_val,
@@ -1169,6 +1406,7 @@ class StrategyInstance:
                 "%s SL/TP 自动修正（旧模式→动态）: SL×%.3f tp_ratio=%.3f",
                 self.tag, tp_plan_fb.sl_atr_mult, tp_plan_fb.effective_tp_ratio,
             )
+            return "rehung"
 
     def _update_prices(self) -> None:
         for symbol in self.symbols:
@@ -1241,6 +1479,9 @@ class StrategyInstance:
                 if getattr(self.profile, "dynamic_tp_levels_enabled", True):
                     ep = entry_price if entry_price > 0 else 1.0
                     atr_pctile = min(100.0, max(0.0, (atr_val / ep) / 0.04 * 100))
+                    fee_mult = self._resolved_min_tp1_profit_fee_mult(
+                        symbol, atr_val, float(entry_price), adx_val,
+                    )
                     tp_plan = generate_tp_plan(
                         adx_val=adx_val,
                         atr_pctile=atr_pctile,
@@ -1255,9 +1496,10 @@ class StrategyInstance:
                         symbol=symbol,
                         strategy_style=getattr(self.profile, "strategy_style", "swing"),
                         fee_round_trip_pct=self.profile.fee_assume_round_trip_pct,
-                        min_tp1_profit_fee_mult=self.profile.min_tp1_profit_fee_mult,
+                        min_tp1_profit_fee_mult=fee_mult,
                         dca_max_adds=self.profile.averaging_max_adds if self.profile.use_position_averaging else 0,
                         dca_trigger_atr_mult=self.profile.averaging_trigger_atr_mult,
+                        **self._tp_plan_pos_kwargs(pk, symbol),
                     )
                     sl_mult_ov = tp_plan.sl_atr_mult
                     tp_ratio_ov = tp_plan.effective_tp_ratio

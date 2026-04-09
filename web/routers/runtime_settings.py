@@ -1,4 +1,4 @@
-"""运行时配置 API：DB + YAML 合并结果读写。"""
+"""运行时配置 API：PostgreSQL 与环境变量合并结果读写。"""
 from __future__ import annotations
 
 from typing import Any
@@ -23,16 +23,11 @@ class RuntimeSettingsPatch(BaseModel):
 def get_runtime_settings(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    from web.settings import get_settings
-
-    root = get_settings().trading_root
-    yaml_path = str(root / "binance" / "config.yaml")
-    merged = rs.get_merged_config(db, yaml_path)
+    merged = rs.get_merged_config(db)
     raw_db = rs.get_raw_db_config(db)
     return {
         "merged": merged,
         "database_patch": raw_db,
-        "yaml_path": yaml_path,
         "telegram_notify_catalog": catalog_as_json(),
     }
 
@@ -45,11 +40,7 @@ def put_runtime_settings(
     if not isinstance(body.config, dict):
         raise HTTPException(400, "config 须为对象")
     rs.update_merged_config(db, body.config)
-    from web.settings import get_settings
-
-    root = get_settings().trading_root
-    yaml_path = str(root / "binance" / "config.yaml")
     return {
         "ok": True,
-        "merged": rs.get_merged_config(db, yaml_path),
+        "merged": rs.get_merged_config(db),
     }

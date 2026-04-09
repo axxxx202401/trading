@@ -79,8 +79,10 @@ def validate_sl_tp(
         if tp_price >= entry_price:
             issues.append(SanityIssue("TP_WRONG_SIDE", "critical", f"SHORT TP={tp_price:.2f} >= entry={entry_price:.2f}"))
 
-    # 2. SL 太近
-    if sl_atr < min_sl_atr and sl_dist > 0:
+    # 2. SL 太近（排除「已移至保本附近」的极小距离，避免与主动管理移 SL 冲突、反复触发自动修正）
+    be_zone = entry_price * 0.0012
+    near_breakeven = sl_dist <= be_zone and sl_dist > 0
+    if not near_breakeven and sl_atr < min_sl_atr and sl_dist > 0:
         issues.append(SanityIssue(
             "SL_TOO_CLOSE", "critical",
             f"SL 距离 {sl_dist:.2f} ({sl_atr:.2f}×ATR) < {min_sl_atr}×ATR，噪音易扫损",
@@ -131,3 +133,35 @@ def has_critical_issues(issues: list[SanityIssue]) -> bool:
 
 def format_issues(issues: list[SanityIssue]) -> str:
     return "; ".join(f"[{i.code}] {i.description}" for i in issues)
+
+
+def should_skip_sl_tp_rehang(
+    entry_price: float,
+    old_sl: float,
+    new_sl: float,
+    old_tp: float,
+    new_tp: float,
+    atr_value: float,
+    *,
+    entry_frac: float | None = None,
+    atr_mult: float | None = None,
+    abs_floor: float | None = None,
+) -> bool:
+    """
+    自动修正后的 SL/TP 与当前几乎一致时，不必撤单重挂（减少无意义 API 与 Telegram）。
+
+    阈值 ``thr = max(入场×entry_frac, ATR×atr_mult, abs_floor)``；未传参时使用模块默认，
+    与 ``TradingProfile.sl_tp_rehang_skip_*`` 默认值一致。
+    """
+    if entry_price <= 0:
+        return False
+    use_defaults = entry_frac is None and atr_mult is None and abs_floor is None
+    ef = float(entry_frac) if entry_frac is not None else 1.2e-4
+    am = float(atr_mult) if atr_mult is not None else 0.05
+    af = float(abs_floor) if abs_floor is not None else 0.32
+    d_sl = abs(float(new_sl) - float(old_sl))
+    d_tp = abs(float(new_tp) - float(old_tp))
+    thr = max(entry_price * ef, float(atr_value) * am, af)
+    if use_defaults:
+        thr = max(thr, entry_price * 2.5e-4, float(atr_value) * 0.12)
+    return d_sl <= thr and d_tp <= thr

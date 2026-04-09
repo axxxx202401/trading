@@ -61,8 +61,7 @@ def main() -> None:
         print("--keep-open 与 --immediate-cleanup 互斥")
         sys.exit(2)
 
-    cfg_path = os.path.join(ROOT, "binance", "config.yaml")
-    config = BinanceConfig(config_file=cfg_path if os.path.isfile(cfg_path) else None)
+    config = BinanceConfig()
     client = BinanceClient(config)
 
     print("=== 快照（应与 App：基础单 + 条件单 一致）===")

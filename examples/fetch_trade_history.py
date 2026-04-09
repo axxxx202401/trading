@@ -29,7 +29,7 @@ def main():
     parser.add_argument("--income-type", default="", help="如 REALIZED_PNL / COMMISSION / FUNDING_FEE，空则不限")
     args = parser.parse_args()
 
-    cfg = BinanceConfig(config_file=os.path.join(_ROOT, "binance", "config.yaml"))
+    cfg = BinanceConfig()
     client = BinanceClient(cfg)
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)

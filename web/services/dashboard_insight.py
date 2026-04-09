@@ -17,16 +17,11 @@ from web.services.stats_service import pnl_window_stats
 from web.services.strategy_metric_snapshot_service import fetch_recent_snapshots
 
 
-def _read_testnet_from_yaml(trading_root: Path) -> bool:
+def _read_testnet_from_env() -> bool:
     try:
-        import yaml
+        from binance.config import BinanceConfig
 
-        p = trading_root / "binance" / "config.yaml"
-        if not p.is_file():
-            return True
-        with open(p, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
-        return bool(cfg.get("binance", {}).get("testnet", True))
+        return bool(BinanceConfig().testnet)
     except Exception:
         return True
 
@@ -92,13 +87,11 @@ def tail_market_context_jsonl(trading_root: Path, limit: int = 30) -> dict[str, 
     优先使用 ``llm.market_context_log.jsonl_path``；否则默认 ``data/lora/market_strategy_context.jsonl``。
     """
     limit = max(1, min(int(limit), 100))
-    yaml_path = trading_root / "binance" / "config.yaml"
     path_resolved = trading_root / "data" / "lora" / "market_strategy_context.jsonl"
     try:
         from llm.settings import get_market_context_log_config, load_llm_section
 
-        if yaml_path.is_file():
-            load_llm_section(str(yaml_path))
+        load_llm_section()
         _on, cfg_path, _i, _t = get_market_context_log_config(str(trading_root))
         if cfg_path:
             path_resolved = Path(cfg_path)
@@ -117,7 +110,7 @@ def tail_market_context_jsonl(trading_root: Path, limit: int = 30) -> dict[str, 
             "file_exists": False,
             "path_resolved": str(p),
             "records": [],
-            "hint": "尚无快照文件。请在 binance/config.yaml 中启用 llm.market_context_log 并运行 main.py。",
+            "hint": "尚无快照文件。请在 LLM_CONFIG_JSON / 环境变量中配置 llm.market_context_log 并运行 main.py。",
         }
 
     max_bytes = 8 * 1024 * 1024
@@ -162,12 +155,11 @@ def tail_market_context_jsonl(trading_root: Path, limit: int = 30) -> dict[str, 
 
 
 def build_dashboard_insight(session: Session, trading_root: Path) -> dict[str, Any]:
-    yaml_path = str(trading_root / "binance" / "config.yaml")
-    testnet = _read_testnet_from_yaml(trading_root)
+    testnet = _read_testnet_from_env()
     p7 = pnl_window_stats(session, 7)
     p30 = pnl_window_stats(session, 30)
-    growth_cfg = get_effective_strategy_growth(session, yaml_path)
-    adapt_cfg = get_effective_db_adaptive(session, yaml_path)
+    growth_cfg = get_effective_strategy_growth(session)
+    adapt_cfg = get_effective_db_adaptive(session)
     abs_state = _resolve_state_path(trading_root, growth_cfg.state_path)
 
     growth_state: dict[str, Any] = {

@@ -1,5 +1,15 @@
 # 快速上手（币安）
 
+## 0. 一键安装（推荐）
+
+本机需已装 **Python 3.10+**、**Node/npm**；另需 **PostgreSQL**（见 `web/.env.example`）。在项目根执行：
+
+```bash
+bash scripts/install.sh
+```
+
+会创建 `.venv`、安装 `requirements-dev.txt`、构建 `web/frontend/dist`，并在缺失时从 `*.example` 复制 `web/.env` 与 `binance/config.yaml`。说明与 Windows/WSL 见 [docs/INSTALL.md](docs/INSTALL.md)。
+
 ## 1. 环境
 
 建议使用 **Python 3.12**（与 MLX/LoRA 更兼容；3.10+ 亦可）。

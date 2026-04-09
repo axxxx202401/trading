@@ -49,8 +49,7 @@ def run_scan(
 ) -> dict[str, object]:
     logging.getLogger("strategy.scorer").setLevel(logging.WARNING)
 
-    cfg_path = _ROOT / "binance" / "config.yaml"
-    cfg = BinanceConfig(config_file=str(cfg_path)) if cfg_path.is_file() else BinanceConfig()
+    cfg = BinanceConfig()
     # 与 Web K 线一致：测试网时尽量用主网拉行情
     if cfg.testnet and getattr(cfg, "extra_data_from_mainnet", True):
         mk = getattr(cfg, "mainnet_api_key", "") or ""

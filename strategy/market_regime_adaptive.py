@@ -188,6 +188,16 @@ def run_market_regime_adaptive_tick(
             new_extra["stop_loss_atr_mult"] = round(new_sl, 4)
             new_extra["tp_ratio"] = round(new_tp, 4)
             new_extra["averaging_trigger_atr_mult"] = round(new_avg, 4)
+            from strategy.param_bounds import clamp_flat_params
+
+            kind = str(tpl.base_kind).strip().lower()
+            new_extra, _mr_notes = clamp_flat_params(new_extra, kind)
+            if _mr_notes:
+                logger.info(
+                    "[行情分桶] %s 写库前核心参数夹紧: %s",
+                    sym,
+                    "; ".join(_mr_notes),
+                )
             new_extra["_market_regime_note"] = {
                 "bucket": bucket,
                 "prev_bucket": prev_bucket or None,

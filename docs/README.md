@@ -7,6 +7,7 @@
 | 顺序 | 文档 | 内容 |
 |------|------|------|
 | 0 | [CONFIGURATION.md](CONFIGURATION.md) | **`.env` 与 `binance/config.yaml` 分层、环境变量覆盖规则** |
+| 0b | [INSTALL.md](INSTALL.md) | 给他人安装：前置依赖、`scripts/install.sh`、Windows/WSL |
 | 1 | [USER_GUIDE.md](USER_GUIDE.md) | 安装、配置、运行、复盘、风控与常见问题 |
 | 2 | [PRODUCT.md](PRODUCT.md) | 产品定位、能力清单、非目标与风险声明 |
 | 3 | [PLAN.md](PLAN.md) | 技术方案、API、风控与架构树 |

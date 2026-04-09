@@ -4,9 +4,9 @@
   "meta": {
     "last_stats": {
       "scalp:ETHUSDT": {
-        "w": 6,
+        "w": 21,
         "l": 5,
-        "pnl": 15.673989
+        "pnl": 26.115087
       },
       "scalp:SOLUSDT": {
         "w": 9,
@@ -14,18 +14,18 @@
         "pnl": -0.556044
       },
       "turbo:SOLUSDT": {
-        "w": 4,
-        "l": 3,
-        "pnl": -0.771813
+        "w": 28,
+        "l": 4,
+        "pnl": 15.904104
       },
       "swing:BTCUSDT": {
-        "w": 1,
+        "w": 4,
         "l": 0,
-        "pnl": 26.46441
+        "pnl": 28.793137
       }
     }
   },
-  "updated_utc": "2026-04-08T06:02:57Z",
+  "updated_utc": "2026-04-09T01:45:08Z",
   "symbol_deltas": {
     "swing": {},
     "scalp": {},

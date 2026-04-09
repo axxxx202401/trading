@@ -70,6 +70,34 @@ class BinanceClient:
         self.dual_position_mode = bool(
             getattr(config, "dual_position_mode", False),
         )
+        self.sync_dual_position_mode_from_exchange()
+
+    def sync_dual_position_mode_from_exchange(self) -> None:
+        """
+        从 GET /fapi/v1/positionSide/dual 同步双向持仓开关。
+
+        若本地与交易所不一致（例如仅改了网页「持仓模式」未改 .env），algo 条件单会带错
+        positionSide，币安返回 -4061。同步后以交易所为准。
+        """
+        cfg_dual = self.dual_position_mode
+        try:
+            ex_dual = self.get_dual_position_mode()
+            if ex_dual != cfg_dual:
+                logger.warning(
+                    "持仓模式与交易所不一致: 本地 dual_position_mode=%s，"
+                    "交易所 dualSidePosition=%s — 已以交易所为准",
+                    cfg_dual,
+                    ex_dual,
+                )
+            self.dual_position_mode = ex_dual
+            if hasattr(self.config, "dual_position_mode"):
+                self.config.dual_position_mode = ex_dual
+        except Exception as e:
+            logger.warning(
+                "无法从交易所同步持仓模式，沿用 dual_position_mode=%s: %s",
+                cfg_dual,
+                e,
+            )
 
     def ps_for_direction(self, direction: str) -> str:
         """
@@ -470,10 +498,8 @@ class BinanceClient:
         else:
             if quantity is not None:
                 params["quantity"] = format_quantity(quantity, prec["qty"])
-                # 部分止盈/止损：名义价值若 < 约 100 USDT，不传 reduceOnly 会报 -4164
-                # （Order's notional must be no smaller than 100 unless reduce only）。
-                # 与旧版 /fapi/v1/order 不同，algo 条件单此处需显式只减仓。
-                params["reduceOnly"] = "true"
+                # 不传 reduceOnly：官方规定 Hedge Mode 禁止；One-way 下由 side+positionSide 表达减仓；
+                # 与 market_close_* 一致，避免 -1106。
         result = self._post("/fapi/v1/algoOrder", params=params)
         logger.info(
             "条件单已提交(algo): %s %s %s trigger=%s algoId=%s",
@@ -518,8 +544,7 @@ class BinanceClient:
         挂止盈市价触发单（Algo API）。
 
         - close_position=True：与网页「市价止盈 + 全部平仓」一致，无数量字段。
-        - close_position=False + quantity：部分止盈（如平 50%），algo 接口会带 reduceOnly，
-          以满足小额名义下的最小门槛（避免 -4164）。
+        - close_position=False + quantity：部分止盈（如平 50%）；algo 单不传 reduceOnly。
         """
         return self.place_algo_conditional_order(
             symbol,
@@ -571,7 +596,7 @@ class BinanceClient:
 
         tp_full_close=True：止盈与网页「市价止盈 + 全部平仓」一致（closePosition），
         避免部分减仓单在界面上被误解为「委托做空」。
-        tp_full_close=False：按 tp_quantity 做部分止盈（algo 接口带 reduceOnly，见 place_algo_conditional_order）。
+        tp_full_close=False：按 tp_quantity 做部分止盈（不传 reduceOnly，见 place_algo_conditional_order）。
         """
         prec = get_precision(symbol)
         close_side = "SELL" if direction == "LONG" else "BUY"
@@ -648,6 +673,55 @@ class BinanceClient:
             )
         except Exception as e:
             out["algoOpenOrders_error"] = str(e)
+        return out
+
+    def cancel_algo_order(self, symbol: str, algo_id: int | str) -> dict:
+        """撤销单笔 Algo 条件单。DELETE ``/fapi/v1/algoOrder``。"""
+        return self._delete(
+            "/fapi/v1/algoOrder",
+            params={"symbol": symbol, "algoId": int(algo_id)},
+        )
+
+    def cancel_open_algo_orders_for_position_side(
+        self,
+        symbol: str,
+        position_side: str,
+    ) -> dict[str, Any]:
+        """
+        双向持仓：仅撤销该合约指定 ``positionSide``（LONG/SHORT）上的 Algo 条件单，
+        不影响另一腿的止盈止损。
+
+        ``BOTH``（单向持仓）时撤销该合约下全部 Algo 条件单（与 ``cancel_all_orders`` 中 algo 部分等效）。
+        """
+        out: dict[str, Any] = {
+            "symbol": symbol,
+            "position_side": position_side,
+            "cancelled": [],
+        }
+        ps_target = str(position_side).upper()
+        try:
+            algos = self.get_open_algo_orders(symbol)
+        except Exception as e:
+            out["error"] = str(e)
+            logger.warning("%s 列出 openAlgoOrders 失败: %s", symbol, e)
+            return out
+        for o in algos:
+            ps = str(o.get("positionSide", "BOTH")).upper()
+            if ps_target == "BOTH":
+                match = True
+            else:
+                match = ps == ps_target
+            if not match:
+                continue
+            aid = o.get("algoId")
+            if aid is None:
+                continue
+            try:
+                r = self.cancel_algo_order(symbol, aid)
+                out["cancelled"].append({"algoId": aid, "response": r})
+            except Exception as e:
+                logger.debug("%s cancel algo %s: %s", symbol, aid, e)
+                out["cancelled"].append({"algoId": aid, "error": str(e)})
         return out
 
     def get_order(self, symbol: str, order_id: int) -> dict:

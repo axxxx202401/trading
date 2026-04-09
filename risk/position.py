@@ -266,7 +266,19 @@ def position_plan_from_exchange(
     不经过风险公式重算数量，quantity 与交易所一致。
     """
     prec = _get_precision(symbol)
-    stop_distance = atr_value * atr_multiplier
+    stop_distance = float(atr_value) * float(atr_multiplier)
+    ep = max(float(entry_price), 1e-9)
+    pe = int(prec.get("price", 2))
+    tick = float(10 ** (-pe)) if pe > 0 else 0.01
+    min_dist = max(tick * 2.0, ep * 1.5e-5)
+    if stop_distance < min_dist:
+        logger.info(
+            "%s 采纳/对账: 止损距离 %.6f 过小 → %.6f（避免 SL 与入场过近、重启误判）",
+            symbol,
+            stop_distance,
+            min_dist,
+        )
+        stop_distance = min_dist
     if direction == "LONG":
         stop_loss = entry_price - stop_distance
         take_profit = entry_price + stop_distance * tp_ratio

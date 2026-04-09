@@ -17,6 +17,8 @@ binance/config.yaml
 .env
 .history/
 *.bak
+*.bak.*
+binance/config.yaml.bak*
 
 # 交易日志
 trading.log

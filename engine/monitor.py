@@ -13,13 +13,12 @@ import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from utils_pos_key import sym_from_key
-
 from binance.client import BinanceClient
 from engine.data_feed import DataFeed
 from engine.executor import OrderExecutor
 from indicators.trend import atr
 from risk.stop_loss import StopLossManager
+from utils.pos_key import sym_from_key
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +104,7 @@ class PositionMonitor:
                 pk, close_qty,
                 reason=f"止盈{tier_n}触发(多档)",
             )
-            self.client.cancel_all_orders(symbol)
+            self.executor._cancel_orders_for_slot(symbol, state.direction)
 
             if pk not in self.executor._active_orders:
                 self._log_trade(pk, f"{action}_FULL", price)
@@ -119,22 +118,22 @@ class PositionMonitor:
                 pk, close_qty,
                 reason=f"止盈1触发({state.tp1_fraction:.0%})",
             )
-            self.client.cancel_all_orders(symbol)
+            self.executor._cancel_orders_for_slot(symbol, state.direction)
             if pk not in self.executor._active_orders:
                 self._log_trade(pk, "TAKE_PROFIT_1_FULL", price)
                 self._notify_closed(pk)
             else:
-                self._update_stop_order(symbol, state.stop_loss)
+                self._update_stop_order(pk, symbol, state.stop_loss)
                 self._log_trade(pk, "TAKE_PROFIT_1", price)
 
-    def _update_stop_order(self, symbol: str, new_stop_price: float):
+    def _update_stop_order(self, pk: str, symbol: str, new_stop_price: float):
         """更新止损单到保本价"""
         try:
-            self.client.cancel_all_orders(symbol)
-
-            state = self.stop_manager.get_state(symbol)
+            state = self.stop_manager.get_state(pk)
             if not state:
                 return
+
+            self.executor._cancel_orders_for_slot(symbol, state.direction)
 
             side = "SELL" if state.direction == "LONG" else "BUY"
             self.client.place_stop_loss(

@@ -52,8 +52,7 @@ def main() -> int:
     start_ms = int(start.timestamp() * 1000)
     end_ms = int(end.timestamp() * 1000)
 
-    cfg_path = os.path.join(_ROOT, "binance", "config.yaml")
-    cfg = BinanceConfig(config_file=cfg_path) if os.path.isfile(cfg_path) else BinanceConfig()
+    cfg = BinanceConfig()
     client = BinanceClient(cfg)
     inc = fetch_period_net_income_usdt(client, start_ms, end_ms)
 

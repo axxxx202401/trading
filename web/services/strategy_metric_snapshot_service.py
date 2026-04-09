@@ -90,18 +90,17 @@ def record_periodic_snapshots(
     from pathlib import Path
 
     from strategy.strategy_growth import (
+        GrowthConfig,
         get_deltas_for_strategies,
         get_symbol_deltas_for_strategies,
-        load_growth_config,
     )
 
-    yaml_path = str(Path(trading_root) / "binance" / "config.yaml")
     try:
         from web.services.runtime_settings_service import get_effective_strategy_growth
 
-        growth_cfg = get_effective_strategy_growth(session, yaml_path)
+        growth_cfg = get_effective_strategy_growth(session)
     except Exception:
-        growth_cfg = load_growth_config(yaml_path)
+        growth_cfg = GrowthConfig.from_yaml_dict({})
     try:
         state_path = growth_cfg.state_path
         if not os.path.isabs(state_path):

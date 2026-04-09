@@ -9,12 +9,19 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from binance.client import BinanceClient
-from binance.utils import format_quantity, get_precision
+from binance.utils import (
+    format_price,
+    format_quantity,
+    get_precision,
+    requires_integer_contract_quantity,
+)
 from risk.guard import RiskGuard
 from risk.position import (
     PositionPlan,
@@ -27,6 +34,7 @@ from strategy.dynamic_tp import (
     compute_averaging_leg_take_profit,
     compute_stop_loss_atr_mult,
     compute_tp_from_signal,
+    first_tier_take_profit_price,
 )
 from strategy.profile import TradingProfile
 
@@ -34,7 +42,7 @@ if TYPE_CHECKING:
     from engine.telegram_notifier import TelegramNotifier
     from engine.trade_journal import TradeJournal
 
-from utils_pos_key import dir_from_key, pos_key, sym_from_key
+from utils.pos_key import dir_from_key, pos_key, sym_from_key
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +55,39 @@ SL_TP_TELEGRAM_HEADLINES: dict[str, str] = {
     "adopt": "【SL/TP·对账补挂】",
     "scale_in": "【SL/TP·补仓后重挂】",
 }
+
+
+def _dca_runtime_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "data" / "dca_runtime_state.json"
+
+
+def _load_dca_runtime_file() -> dict[str, Any]:
+    empty: dict[str, Any] = {"version": 1, "positions": {}}
+    path = _dca_runtime_path()
+    if not path.is_file():
+        return empty
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return empty
+        data.setdefault("positions", {})
+        return data
+    except Exception as e:
+        logger.warning("读取 data/dca_runtime_state.json 失败: %s", e)
+        return empty
+
+
+def _save_dca_runtime_file(data: dict[str, Any]) -> None:
+    path = _dca_runtime_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        tmp.replace(path)
+    except Exception as e:
+        logger.warning("写入 data/dca_runtime_state.json 失败: %s", e)
 
 
 def _order_brief(order: dict[str, Any] | None) -> str:
@@ -64,6 +105,96 @@ def _order_brief(order: dict[str, Any] | None) -> str:
         f"executedQty={eq}",
     ]
     return " ".join(str(p) for p in parts)
+
+
+def _avg_price_from_order_dict(o: dict[str, Any]) -> float | None:
+    """从订单回报解析成交均价（avgPrice 或 cumQuote/executedQty）。"""
+    ap = o.get("avgPrice")
+    if ap is not None and str(ap).strip() != "":
+        try:
+            v = float(ap)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    try:
+        eqf = float(o.get("executedQty") or 0)
+        cq = o.get("cumQuote")
+        if eqf > 0 and cq is not None:
+            cqf = float(cq)
+            if cqf > 0:
+                return cqf / eqf
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _mark_price_reference(client: BinanceClient, symbol: str) -> tuple[float | None, str]:
+    """平仓通知用参考价（与成交略有偏差）。"""
+    try:
+        px = client.get_premium_index(symbol)
+        mp = float(px.get("markPrice", 0))
+        if mp > 0:
+            return mp, "参考·标记价"
+    except Exception as e:
+        logger.debug("get_premium_index %s: %s", symbol, e)
+    try:
+        tp = client.get_ticker_price(symbol)
+        if isinstance(tp, dict):
+            p = float(tp.get("price", 0))
+        else:
+            p = 0.0
+        if p > 0:
+            return p, "参考·最新价"
+    except Exception as e:
+        logger.debug("get_ticker_price %s: %s", symbol, e)
+    return None, ""
+
+
+def _resolve_close_fill_price(
+    client: BinanceClient,
+    symbol: str,
+    order: dict[str, Any] | None,
+) -> tuple[float | None, str]:
+    """
+    市价平仓成交价：优先订单 avg / cumQuote；若仍为 NEW 则短轮询 get_order；
+    仍无则给标记价/最新价作参考（与即时成交可能略有偏差）。
+    """
+    if not order or not isinstance(order, dict):
+        return _mark_price_reference(client, symbol)
+
+    v = _avg_price_from_order_dict(order)
+    if v is not None and v > 0:
+        return v, ""
+
+    oid = order.get("orderId")
+    if oid is not None:
+        for _ in range(10):
+            time.sleep(0.1)
+            try:
+                o2 = client.get_order(symbol, int(oid))
+            except Exception as e:
+                logger.debug("get_order %s orderId=%s: %s", symbol, oid, e)
+                break
+            v = _avg_price_from_order_dict(o2)
+            if v is not None and v > 0:
+                return v, ""
+            st = o2.get("status")
+            if st in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
+                break
+
+    return _mark_price_reference(client, symbol)
+
+
+def _close_price_notify_line(symbol: str, price: float | None, note: str) -> str:
+    """Telegram 平仓文案中的一行「平仓价」；无有效价格则空串。"""
+    if price is None or price <= 0:
+        return ""
+    dp = max(0, int(get_precision(symbol)["price"]))
+    line = f"平仓价≈{price:.{dp}f} USDT"
+    if note:
+        line += f"（{note}）"
+    return line + "\n"
 
 
 def _estimate_partial_realized_pnl(position: dict, close_qty: float) -> float:
@@ -108,6 +239,18 @@ class OrderExecutor:
     def _tg(self, text: str) -> None:
         self._tg_event("generic", text)
 
+    def _cancel_orders_for_slot(self, symbol: str, direction: str) -> None:
+        """
+        重挂 SL/TP、补仓、兜底补挂前撤单。
+        双向持仓下仅撤销本方向（LONG/SHORT）的 Algo 条件单，避免清空另一腿的止盈止损。
+        单向持仓仍撤销该合约全部普通单 + Algo。
+        """
+        ps = self.client.ps_for_direction(direction)
+        if self.client.dual_position_mode and ps in ("LONG", "SHORT"):
+            self.client.cancel_open_algo_orders_for_position_side(symbol, ps)
+        else:
+            self.client.cancel_all_orders(symbol)
+
     def _journal(self) -> TradeJournal | None:
         return self.trade_journal
 
@@ -128,7 +271,182 @@ class OrderExecutor:
     def _strategy_for(self, pk: str) -> str:
         return (self._active_orders.get(pk) or {}).get("strategy", "") or ""
 
+    def _merge_dca_runtime_from_disk(self, pk: str) -> None:
+        info = self._active_orders.get(pk)
+        if not info:
+            return
+        data = _load_dca_runtime_file()
+        row = (data.get("positions") or {}).get(pk)
+        if not row or not isinstance(row, dict):
+            return
+        try:
+            if row.get("averaging_count") is not None:
+                info["averaging_count"] = int(row["averaging_count"])
+            if row.get("last_averaging_fill_price") is not None:
+                info["last_averaging_fill_price"] = float(row["last_averaging_fill_price"])
+            if row.get("last_averaging_ts") is not None:
+                info["last_averaging_ts"] = float(row["last_averaging_ts"])
+        except (TypeError, ValueError):
+            pass
 
+    def _persist_dca_runtime(self, pk: str) -> None:
+        info = self._active_orders.get(pk)
+        if not info:
+            return
+        data = _load_dca_runtime_file()
+        pos = data.setdefault("positions", {})
+        pos[pk] = {
+            "averaging_count": int(info.get("averaging_count", 0)),
+            "last_averaging_fill_price": info.get("last_averaging_fill_price"),
+            "last_averaging_ts": float(info.get("last_averaging_ts", 0.0)),
+        }
+        data["updated_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        _save_dca_runtime_file(data)
+
+    def _remove_dca_runtime_disk(self, pk: str) -> None:
+        data = _load_dca_runtime_file()
+        pos = data.get("positions") or {}
+        if pk in pos:
+            del pos[pk]
+            _save_dca_runtime_file(data)
+
+    def _adopt_sl_tp_price_tolerance(self, plan: PositionPlan) -> float:
+        """与 ``resync_sl_tp_from_profile`` 同量级：过小抖动不反复撤挂。"""
+        prec = get_precision(plan.symbol)
+        pe = int(prec.get("price", 2))
+        ep = float(plan.entry_price) if plan.entry_price and plan.entry_price > 0 else 1.0
+        return max(10 ** (-pe) * 5, 0.5, ep * 1.5e-4)
+
+    @staticmethod
+    def _filter_orders_for_leg(orders: list, direction: str | None) -> list:
+        """
+        双向持仓下只保留本腿（LONG/SHORT）的委托。
+
+        若列表中**任一条**带有 ``positionSide`` 为 LONG/SHORT，则只保留与 ``direction``
+        一致的单（避免本地 ``dual_position_mode`` 未同步时把另一腿 SL/TP 混进对账）。
+
+        若全部无 LONG/SHORT 标记（典型单向持仓 BOTH），则原样返回。
+        """
+        if not direction or not orders:
+            return orders
+        want = "LONG" if str(direction).upper() == "LONG" else "SHORT"
+        any_hedge = any(
+            str(o.get("positionSide", "")).upper() in ("LONG", "SHORT")
+            for o in orders
+        )
+        if not any_hedge:
+            return orders
+        return [
+            o for o in orders
+            if str(o.get("positionSide", "")).upper() == want
+        ]
+
+    def _collect_algo_trigger_prices_for_side(
+        self, symbol: str, direction: str,
+    ) -> tuple[list[float], list[float]]:
+        """本方向 Algo 条件单：止损触发价列表、止盈触发价列表。"""
+        try:
+            algos = self.client.get_open_algo_orders(symbol)
+        except Exception as e:
+            logger.debug("%s get_open_algo_orders: %s", symbol, e)
+            return [], []
+        algos = self._filter_orders_for_leg(algos, direction)
+        sls: list[float] = []
+        tps: list[float] = []
+        for o in algos:
+            t = str(o.get("orderType") or o.get("type") or "").upper()
+            raw = o.get("triggerPrice")
+            if raw is None:
+                raw = o.get("stopPrice")
+            if raw is None:
+                continue
+            try:
+                px = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if t in ("STOP_MARKET", "STOP", "STOP_LOSS", "STOP_LOSS_MARKET"):
+                sls.append(px)
+            elif "TAKE_PROFIT" in t:
+                tps.append(px)
+        return sls, tps
+
+    def _exchange_sl_tp_matches_plan(self, plan: PositionPlan) -> bool:
+        """
+        交易所已有 Algo 止损/止盈触发价与内存计划足够接近时，视为无需撤单重挂。
+        双止盈时：任一止盈价与 plan.take_profit_price 接近即可（补仓分腿与主目标二选一）。
+        """
+        sls, tps = self._collect_algo_trigger_prices_for_side(
+            plan.symbol, plan.direction,
+        )
+        if not sls or not tps:
+            return False
+        eps = self._adopt_sl_tp_price_tolerance(plan)
+        sl_tgt = float(plan.stop_loss_price)
+        tp_tgt = float(plan.take_profit_price)
+        if not any(abs(x - sl_tgt) <= eps for x in sls):
+            return False
+        if not any(abs(x - tp_tgt) <= eps for x in tps):
+            return False
+        return True
+
+    def _align_plan_sl_tp_from_exchange_algo(self, plan: PositionPlan) -> None:
+        """
+        用交易所已有 Algo 价对齐内存 PositionPlan，避免重启后对账时：
+        内存按 ATR 重算的止损 **比实盘更紧**（如 SHORT 内存 84.72 vs 实盘 85.32），
+        因容差误判而撤单重挂，把止损换成更紧的并立刻触发。
+
+        规则：
+        - **止损**：SHORT 取实盘不低于内存的较宽值（价更高）；LONG 取不高于内存的较宽值（价更低）。
+        - **止盈**：若与任一实盘 TP 差超过容差，将内存 TP 贴近最近实盘 TP，避免仅因 TP 数值差撤单。
+        """
+        sls, tps = self._collect_algo_trigger_prices_for_side(
+            plan.symbol, plan.direction,
+        )
+        if not sls or not tps:
+            return
+
+        prec = get_precision(plan.symbol)
+        pe = int(prec.get("price", 2))
+        tick = float(10 ** (-pe)) if pe > 0 else 0.01
+        ep = float(plan.entry_price)
+        eps = self._adopt_sl_tp_price_tolerance(plan)
+        ps = float(plan.stop_loss_price)
+        pt = float(plan.take_profit_price)
+
+        if plan.direction == "SHORT":
+            good_sl = [x for x in sls if x > ep + tick * 0.5]
+            if good_sl:
+                ex_sl = max(good_sl)
+                if ex_sl > ps + tick * 0.25:
+                    logger.info(
+                        "%s SHORT 对账对齐: 采用交易所较宽止损 %.4f（内存重算 %.4f），避免重挂收紧",
+                        plan.symbol,
+                        ex_sl,
+                        ps,
+                    )
+                    plan.stop_loss_price = round(ex_sl, pe)
+        else:
+            good_sl = [x for x in sls if x < ep - tick * 0.5]
+            if good_sl:
+                ex_sl = min(good_sl)
+                if ex_sl < ps - tick * 0.25:
+                    logger.info(
+                        "%s LONG 对账对齐: 采用交易所较宽止损 %.4f（内存重算 %.4f），避免重挂收紧",
+                        plan.symbol,
+                        ex_sl,
+                        ps,
+                    )
+                    plan.stop_loss_price = round(ex_sl, pe)
+
+        nearest = min(tps, key=lambda x: abs(x - pt))
+        if abs(nearest - float(plan.take_profit_price)) > eps:
+            logger.info(
+                "%s 对账对齐: TP 贴近最近实盘价 %.4f（内存 %.4f）",
+                plan.symbol,
+                nearest,
+                plan.take_profit_price,
+            )
+            plan.take_profit_price = round(nearest, pe)
 
     def adopt_exchange_position(
         self,
@@ -139,6 +457,8 @@ class OrderExecutor:
         """
         将交易所已有持仓纳入跟踪并补挂 SL/TP（不经由市价开仓）。
         用于限价单异步成交、进程重启、外部下单等导致的孤儿持仓。
+
+        若该方向已有 Algo 止损/止盈触发价与本次计算计划足够接近，则**不撤单、不重挂**。
         """
         pk = pos_key(plan.symbol, plan.direction)
         if pk in self._active_orders:
@@ -154,10 +474,37 @@ class OrderExecutor:
             "base_qty": plan.quantity,
             "last_averaging_ts": 0.0,
             "last_scale_in_ts": 0.0,
+            "last_averaging_fill_price": None,
         }
+        self._merge_dca_runtime_from_disk(pk)
+        info = self._active_orders[pk]
+        if info.get("last_averaging_fill_price") is None:
+            info["last_averaging_fill_price"] = float(plan.entry_price)
+        if float(info.get("last_averaging_ts", 0) or 0) <= 1e-6:
+            info["last_averaging_ts"] = time.time()
+        self._align_plan_sl_tp_from_exchange_algo(plan)
         self._create_stop_state(plan, atr_value)
+
+        if self._exchange_sl_tp_matches_plan(plan):
+            tol = self._adopt_sl_tp_price_tolerance(plan)
+            logger.info(
+                "已采纳交易所持仓: %s %s qty=%.4f — 已有 SL/TP 与计划偏差≤%.4f，跳过补挂",
+                plan.symbol,
+                plan.direction,
+                plan.quantity,
+                tol,
+            )
+            self._persist_dca_runtime(pk)
+            return True
+
+        try:
+            self._cancel_orders_for_slot(plan.symbol, plan.direction)
+        except Exception as e:
+            logger.warning("%s 采纳前撤本方向条件单: %s", plan.symbol, e)
+
         ok = self._place_stop_orders_after_open(plan, sl_tp_kind="adopt")
         if ok:
+            self._persist_dca_runtime(pk)
             logger.info(
                 "已采纳交易所持仓并补挂 SL/TP: %s %s qty=%.4f SL=%.2f TP=%.2f",
                 plan.symbol,
@@ -264,12 +611,13 @@ class OrderExecutor:
                 "sl_tp_adjust",
                 "【撤单·待重挂】\n"
                 f"{symbol} {plan.direction}\n"
-                "原因：止盈/止损锚点变更，将撤销本合约全部挂单后按新锚点重挂。\n"
+                "原因：止盈/止损锚点变更，将撤销本方向条件单后按新锚点重挂"
+                "（双向持仓不误撤另一腿）。\n"
                 f"原触发价: SL={old_sl:.2f}  TP={old_tp:.2f}",
             )
 
         try:
-            self.client.cancel_all_orders(symbol)
+            self._cancel_orders_for_slot(symbol, plan.direction)
         except Exception as e:
             logger.warning("%s 重挂前撤单: %s", symbol, e)
 
@@ -344,14 +692,48 @@ class OrderExecutor:
         if "plan" not in info:
             return False
 
+        if action_kind == "dca":
+            ac = int(info.get("averaging_count", 0) or 0)
+            cap = int(getattr(profile, "averaging_max_adds", 0) or 0)
+            if cap >= 0 and ac >= cap:
+                logger.warning(
+                    "%s DCA 已达策略上限 %d 次，拒绝补仓",
+                    symbol,
+                    cap,
+                )
+                return False
+
         plan = info["plan"]
         qprec = get_precision(symbol)["qty"]
-        add_qty = float(format_quantity(add_qty, qprec))
-        if qprec == 0:
+        raw_add = add_qty
+        if requires_integer_contract_quantity(symbol):
+            # 仅 SOL 等整数合约：向下取整；若 0<计算值<1 则无法下 0 手 → 至少 1 单位
+            add_qty = float(format_quantity(raw_add, qprec))
             add_qty = float(int(add_qty))
+            if add_qty <= 0 and raw_add > 0:
+                add_qty = 1.0
+                logger.info(
+                    "%s 整数数量补仓：计算=%.6f < 1 单位，按最小 1 单位执行",
+                    symbol,
+                    raw_add,
+                )
+        else:
+            add_qty = float(format_quantity(raw_add, qprec))
 
         if add_qty <= 0:
-            logger.warning("%s 补仓数量无效", symbol)
+            hint = (
+                " 计算补仓本身为 0，请检查策略参数与持仓。"
+                if raw_add <= 0
+                else " 若过小请调大仓位或补仓比例。"
+            )
+            logger.warning(
+                "%s 补仓数量无效: 计算=%.8f 精度(qty)=%d 取整后=%.8f。%s",
+                symbol,
+                raw_add,
+                qprec,
+                add_qty,
+                hint,
+            )
             return False
 
         if add_qty * mark_price < profile.min_order_notional_usdt:
@@ -362,43 +744,61 @@ class OrderExecutor:
             return False
 
         new_qty = plan.quantity + add_qty
-        new_entry = (plan.quantity * plan.entry_price + add_qty * mark_price) / new_qty
+        new_entry_mark = (plan.quantity * plan.entry_price + add_qty * mark_price) / new_qty
 
         sl_m = float(sl_atr_mult) if sl_atr_mult is not None else float(profile.stop_loss_atr_mult)
         tp_r = float(tp_ratio) if tp_ratio is not None else float(profile.tp_ratio)
-        new_plan = position_plan_from_exchange(
-            symbol,
-            plan.direction,
-            new_entry,
-            new_qty,
-            plan.leverage,
-            atr_value,
-            sl_m,
-            tp_r,
-            plan.tp1_close_fraction,
-        )
 
-        stop_dist = atr_value * sl_m
-        if getattr(profile, "use_averaging_leg_tp", True):
-            raw_leg = compute_averaging_leg_take_profit(
+        def build_scaled_plan(entry_px: float, leg_anchor_px: float) -> PositionPlan:
+            """entry_px=加权均价（挂 SL/主 TP）；leg_anchor_px=本笔补仓段止盈的基准价（应为真实成交价）。"""
+            np = position_plan_from_exchange(
+                symbol,
                 plan.direction,
-                mark_price,
-                stop_dist,
+                entry_px,
+                new_qty,
+                plan.leverage,
+                atr_value,
+                sl_m,
                 tp_r,
-                float(getattr(profile, "averaging_leg_tp_scale", 0.72)),
+                plan.tp1_close_fraction,
             )
-            tp_leg = clamp_averaging_leg_vs_main_tp(
-                plan.direction,
-                raw_leg,
-                new_plan.take_profit_price,
-                mark_price,
-            )
-            prec = get_precision(symbol)
-            new_plan.take_profit_leg_price = round(tp_leg, prec["price"])
-            new_plan.tp_leg_quantity = add_qty
-        else:
-            new_plan.take_profit_leg_price = None
-            new_plan.tp_leg_quantity = 0.0
+            stop_dist = atr_value * sl_m
+            if getattr(profile, "use_averaging_leg_tp", True):
+                raw_leg = compute_averaging_leg_take_profit(
+                    plan.direction,
+                    leg_anchor_px,
+                    stop_dist,
+                    tp_r,
+                    float(getattr(profile, "averaging_leg_tp_scale", 0.72)),
+                )
+                tp_leg = clamp_averaging_leg_vs_main_tp(
+                    plan.direction,
+                    raw_leg,
+                    np.take_profit_price,
+                    leg_anchor_px,
+                )
+                prec = get_precision(symbol)
+                np.take_profit_leg_price = round(tp_leg, prec["price"])
+                np.tp_leg_quantity = add_qty
+            else:
+                np.take_profit_leg_price = None
+                np.tp_leg_quantity = 0.0
+
+            np.tp_plan = getattr(plan, "tp_plan", None)
+            if np.tp_plan is not None:
+                ftp = first_tier_take_profit_price(
+                    np.entry_price,
+                    np.stop_loss_price,
+                    plan.direction,
+                    np.tp_plan,
+                )
+                if ftp is not None:
+                    prec = get_precision(symbol)
+                    np.take_profit_price = round(ftp, prec["price"])
+                np.tp1_close_fraction = np.tp_plan.effective_tp1_frac
+            return np
+
+        new_plan = build_scaled_plan(new_entry_mark, mark_price)
 
         old_margin = plan.margin_required
         other_margin = self.sizer.total_margin_used - old_margin
@@ -412,17 +812,42 @@ class OrderExecutor:
 
         try:
             self.client.set_leverage(symbol, new_plan.leverage)
-            self.client.cancel_all_orders(symbol)
+            self._cancel_orders_for_slot(symbol, plan.direction)
 
             if plan.direction == "LONG":
                 order = self.client.market_open_long(symbol, add_qty)
             else:
                 order = self.client.market_open_short(symbol, add_qty)
 
+            fill_px = float(mark_price)
+            try:
+                raw_ap = order.get("avgPrice") or order.get("averagePrice")
+                if raw_ap is not None and float(raw_ap) > 0:
+                    fill_px = float(raw_ap)
+            except (TypeError, ValueError):
+                pass
+
+            new_entry_fill = (
+                plan.quantity * plan.entry_price + add_qty * fill_px
+            ) / new_qty
+            new_plan = build_scaled_plan(new_entry_fill, fill_px)
+
+            if other_margin + new_plan.margin_required > max_m + 1e-6:
+                logger.warning(
+                    "%s 按成交价重算后保证金 %.2fU 超过预估上限 %.2fU，仍按实盘继续挂单",
+                    symbol,
+                    other_margin + new_plan.margin_required,
+                    max_m,
+                )
+
             logger.info(
-                "补仓成交: %s %s +qty=%.4f orderId=%s 新均价≈%.2f",
-                symbol, plan.direction, add_qty,
-                order.get("orderId", "?"), new_entry,
+                "补仓成交: %s %s +qty=%.4f orderId=%s 新均价≈%.2f 成交价≈%.2f",
+                symbol,
+                plan.direction,
+                add_qty,
+                order.get("orderId", "?"),
+                new_plan.entry_price,
+                fill_px,
             )
 
             if not self._wait_for_exchange_position(new_plan):
@@ -439,17 +864,27 @@ class OrderExecutor:
                 info["averaging_count"] = info.get("averaging_count", 0) + 1
                 info["last_averaging_ts"] = now_ts
                 nth = info["averaging_count"]
+                info["last_averaging_fill_price"] = fill_px
 
             self.sizer.replace_position_margin(pk, new_plan.margin_required)
 
-            self.stop_manager.scale_in_update(
-                pk,
-                new_plan.entry_price,
-                new_plan.stop_loss_price,
-                new_plan.take_profit_price,
-                new_plan.quantity,
-                new_plan.tp1_close_fraction,
-            )
+            if new_plan.tp_plan is not None:
+                self.stop_manager.scale_in_update_multi(
+                    pk,
+                    new_plan.entry_price,
+                    new_plan.stop_loss_price,
+                    new_plan.quantity,
+                    new_plan.tp_plan,
+                )
+            else:
+                self.stop_manager.scale_in_update(
+                    pk,
+                    new_plan.entry_price,
+                    new_plan.stop_loss_price,
+                    new_plan.take_profit_price,
+                    new_plan.quantity,
+                    new_plan.tp1_close_fraction,
+                )
 
             if not self._place_stop_orders_after_open(new_plan, sl_tp_kind="scale_in"):
                 logger.critical(
@@ -471,7 +906,7 @@ class OrderExecutor:
                     add_qty,
                     None,
                     action_desc,
-                    f"第{nth}次 新均价≈{new_entry:.4f}",
+                    f"第{nth}次 新均价≈{new_plan.entry_price:.4f}",
                 )
 
             leg_line = ""
@@ -483,12 +918,13 @@ class OrderExecutor:
                 "scale_in",
                 ("【加仓】\n" if action_kind == "scale_in" else "【补仓】\n")
                 +
-                f"{symbol} {plan.direction} +qty={add_qty:.6f} 新均价≈{new_entry:.2f}\n"
+                f"{symbol} {plan.direction} +qty={add_qty:.6f} 新均价≈{new_plan.entry_price:.2f}\n"
                 f"{leg_line}"
                 f"SL={new_plan.stop_loss_price} TP_主={new_plan.take_profit_price}\n"
                 f"第 {nth} 次{'加仓' if action_kind == 'scale_in' else '补仓'}",
             )
 
+            self._persist_dca_runtime(pk)
             return True
 
         except Exception as e:
@@ -564,6 +1000,7 @@ class OrderExecutor:
                 "base_qty": plan.quantity,
                 "last_averaging_ts": 0.0,
                 "last_scale_in_ts": 0.0,
+                "last_averaging_fill_price": None,
             }
 
             self.sizer.add_position(pk, plan.margin_required)
@@ -577,6 +1014,11 @@ class OrderExecutor:
                 )
                 self.close_position(pk, reason="止损止盈挂单失败(保护性平仓)")
                 return False
+
+            ao = self._active_orders[pk]
+            ao["last_averaging_fill_price"] = float(plan.entry_price)
+            ao["last_averaging_ts"] = time.time()
+            self._persist_dca_runtime(pk)
 
             j = self._journal()
             if j:
@@ -772,6 +1214,7 @@ class OrderExecutor:
                 "base_qty": plan.quantity,
                 "last_averaging_ts": 0.0,
                 "last_scale_in_ts": 0.0,
+                "last_averaging_fill_price": None,
             }
             self.sizer.add_position(pk, plan.margin_required)
 
@@ -783,6 +1226,11 @@ class OrderExecutor:
                 )
                 self.close_position(pk, reason="止损止盈挂单失败(保护性平仓)")
                 return False
+
+            ao = self._active_orders[pk]
+            ao["last_averaging_fill_price"] = float(plan.entry_price)
+            ao["last_averaging_ts"] = time.time()
+            self._persist_dca_runtime(pk)
 
             j = self._journal()
             if j:
@@ -828,9 +1276,12 @@ class OrderExecutor:
                 has_tp = True
         return has_sl, has_tp
 
-    def _merged_sl_tp_flags(self, symbol: str) -> tuple:
+    def _merged_sl_tp_flags(
+        self, symbol: str, direction: str | None = None,
+    ) -> tuple:
         """
         合并 openOrders + openAlgoOrders。
+        双向持仓时仅统计 ``direction``（LONG/SHORT）对应腿上的单，避免把另一腿的 SL/TP 算进来。
         返回 (has_sl, has_tp, debug_str)
         """
         regular: list = []
@@ -844,28 +1295,36 @@ class OrderExecutor:
         except Exception as e:
             logger.debug("get_open_algo_orders %s: %s", symbol, e)
 
+        if direction:
+            algo = self._filter_orders_for_leg(algo, direction)
+            regular = self._filter_orders_for_leg(regular, direction)
+
         r_sl, r_tp = self._sl_tp_from_regular_orders(regular)
         a_sl, a_tp = self._sl_tp_from_algo_orders(algo)
         has_sl = r_sl or a_sl
         has_tp = r_tp or a_tp
         dbg = (
-            f"openOrders n={len(regular)} types={[o.get('type') for o in regular]} | "
+            f"dir={direction or 'ALL'} openOrders n={len(regular)} "
+            f"types={[o.get('type') for o in regular]} | "
             f"openAlgoOrders n={len(algo)} orderTypes={[o.get('orderType') for o in algo]}"
         )
         return has_sl, has_tp, dbg
 
-    def _verify_sl_tp_orders(self, symbol: str) -> bool:
+    def _verify_sl_tp_orders(self, plan: PositionPlan) -> bool:
         """
         确认「当前委托」里已出现止损 + 止盈条件单（合并 openOrders 与 openAlgoOrders）。
+        双向持仓时只校验本方向。
         """
+        symbol = plan.symbol
+        direction = plan.direction
         deadline = time.time() + 2.0
         while time.time() < deadline:
-            has_sl, has_tp, _ = self._merged_sl_tp_flags(symbol)
+            has_sl, has_tp, _ = self._merged_sl_tp_flags(symbol, direction)
             if has_sl and has_tp:
                 return True
             time.sleep(0.25)
         try:
-            has_sl, has_tp, dbg = self._merged_sl_tp_flags(symbol)
+            has_sl, has_tp, dbg = self._merged_sl_tp_flags(symbol, direction)
             if not (has_sl and has_tp):
                 logger.error("%s 条件单校验失败，%s", symbol, dbg)
         except Exception as e:
@@ -925,14 +1384,20 @@ class OrderExecutor:
         headline = SL_TP_TELEGRAM_HEADLINES.get(
             kind, SL_TP_TELEGRAM_HEADLINES["default"],
         )
+        prec = get_precision(plan.symbol)
+        pe = int(prec.get("price", 2))
         dual = plan.tp_leg_quantity > 1e-12 and plan.take_profit_leg_price is not None
         if dual:
             trig = (
-                f"SL={plan.stop_loss_price} TP_补仓={plan.take_profit_leg_price} "
-                f"TP_主={plan.take_profit_price}"
+                f"SL={format_price(float(plan.stop_loss_price), pe)} "
+                f"TP_补仓={format_price(float(plan.take_profit_leg_price), pe)} "
+                f"TP_主={format_price(float(plan.take_profit_price), pe)}"
             )
         else:
-            trig = f"SL={plan.stop_loss_price} TP={plan.take_profit_price}"
+            trig = (
+                f"SL={format_price(float(plan.stop_loss_price), pe)} "
+                f"TP={format_price(float(plan.take_profit_price), pe)}"
+            )
         lines = [f"{headline} {plan.symbol} {plan.direction}", f"触发: {trig}"]
         if extra_lines:
             lines.extend(extra_lines)
@@ -958,6 +1423,95 @@ class OrderExecutor:
             time.sleep(0.4)
         return self.client.has_open_position(plan.symbol, plan.direction)
 
+    def _sync_stop_state_after_sl_clamp(self, plan: PositionPlan) -> None:
+        """止损价被抬/压后，与内存 StopState / 多档 TP 价对齐。"""
+        pk = pos_key(plan.symbol, plan.direction)
+        st = self.stop_manager.get_state(pk)
+        if not st:
+            return
+        ep = float(plan.entry_price)
+        sl = float(plan.stop_loss_price)
+        qty = float(plan.quantity)
+        if st.is_multi_tier and plan.tp_plan is not None:
+            self.stop_manager.scale_in_update_multi(pk, ep, sl, qty, plan.tp_plan)
+            st2 = self.stop_manager.get_state(pk)
+            if st2:
+                pe = int(get_precision(plan.symbol).get("price", 2))
+                plan.take_profit_price = round(float(st2.take_profit_1), pe)
+        else:
+            st.stop_loss = sl
+            st.original_stop_loss = sl
+
+    def _clamp_plan_stop_vs_mark(self, plan: PositionPlan) -> bool:
+        """
+        相对当前标记价，止损若已在「可触发侧」（重挂会立刻成交），则抬/压到标记价外侧。
+
+        典型场景：安全网重挂 / 对账补挂时仍用内存 ATR×倍数，行情已走过头，SHORT 的 SL 仍低于标记价，
+        币安 STOP_MARKET 会在提交后立刻触发（用户感知为「一重挂就止损」）。
+        """
+        try:
+            raw = self.client.get_premium_index(plan.symbol)
+            mark = float(raw.get("markPrice", 0)) if isinstance(raw, dict) else 0.0
+        except Exception as e:
+            logger.debug("%s get_premium_index clamp: %s", plan.symbol, e)
+            mark = 0.0
+        if mark <= 0:
+            return False
+
+        prec = get_precision(plan.symbol)
+        pe = int(prec.get("price", 2))
+        tick = float(10 ** (-pe)) if pe > 0 else 0.01
+        min_off = max(tick * 2.0, mark * 8.0 / 10000.0)
+        margin = max(min_off, tick * 2.0)
+
+        ep = float(plan.entry_price)
+        sl = float(plan.stop_loss_price)
+        eps = max(ep * 1e-8, tick * 0.25)
+
+        changed = False
+        if plan.direction == "LONG":
+            # 多头：须 SL < min(标记, 入场)（止损在下方）；否则视为已穿过或无效
+            cap = min(mark, ep) - margin
+            if sl < cap - eps:
+                return False
+            new_sl = round(min(mark - min_off, ep - tick * 2), pe)
+            if new_sl >= min(mark, ep) - tick:
+                new_sl = round(cap - tick, pe)
+            if abs(new_sl - sl) > eps:
+                logger.warning(
+                    "%s LONG 止损 %.4f 相对标记/入场已偏近可触发侧 (mark=%.4f entry=%.4f) → 压至 %.4f",
+                    plan.symbol,
+                    sl,
+                    mark,
+                    ep,
+                    new_sl,
+                )
+                plan.stop_loss_price = new_sl
+                changed = True
+        else:
+            # 空头：须 SL > max(标记, 入场)；否则 STOP 已满足
+            floor = max(mark, ep) + margin
+            if sl > floor + eps:
+                return False
+            new_sl = round(max(mark + min_off, ep + tick * 2), pe)
+            if new_sl <= max(mark, ep) + tick:
+                new_sl = round(floor + tick, pe)
+            if abs(new_sl - sl) > eps:
+                logger.warning(
+                    "%s SHORT 止损 %.4f 相对标记/入场已偏近可触发侧 (mark=%.4f entry=%.4f) → 抬至 %.4f",
+                    plan.symbol,
+                    sl,
+                    mark,
+                    ep,
+                    new_sl,
+                )
+                plan.stop_loss_price = new_sl
+                changed = True
+
+        if changed:
+            self._sync_stop_state_after_sl_clamp(plan)
+        return changed
+
     def _place_stop_orders_after_open(
         self,
         plan: PositionPlan,
@@ -981,7 +1535,7 @@ class OrderExecutor:
         )
         time.sleep(2.0)
         try:
-            self.client.cancel_all_orders(plan.symbol)
+            self._cancel_orders_for_slot(plan.symbol, plan.direction)
         except Exception as e:
             logger.debug("%s 重试前撤单: %s", plan.symbol, e)
         return self._place_stop_orders(
@@ -1012,16 +1566,22 @@ class OrderExecutor:
             )
             return False
 
+        extra_lines = list(sl_tp_extra_lines or [])
+        if self._clamp_plan_stop_vs_mark(plan):
+            extra_lines.append(
+                "说明: 止损已相对标记价校正（避免相对现价已在可触发侧、重挂即成交）"
+            )
+
         if plan.tp_leg_quantity > 1e-12 and plan.take_profit_leg_price is not None:
             return self._place_stop_orders_dual_leg(
                 plan,
                 sl_tp_kind=sl_tp_kind,
-                sl_tp_extra_lines=sl_tp_extra_lines,
+                sl_tp_extra_lines=extra_lines or None,
             )
         return self._place_stop_orders_single(
             plan,
             sl_tp_kind=sl_tp_kind,
-            sl_tp_extra_lines=sl_tp_extra_lines,
+            sl_tp_extra_lines=extra_lines or None,
         )
 
     def _place_stop_orders_dual_leg(
@@ -1096,7 +1656,7 @@ class OrderExecutor:
                 plan.symbol, e,
             )
             try:
-                self.client.cancel_all_orders(plan.symbol)
+                self._cancel_orders_for_slot(plan.symbol, plan.direction)
             except Exception:
                 pass
             try:
@@ -1128,7 +1688,7 @@ class OrderExecutor:
                 logger.error("挂双止盈止损失败 %s: %s", plan.symbol, e2)
                 return False
 
-        if not self._verify_sl_tp_orders(plan.symbol):
+        if not self._verify_sl_tp_orders(plan):
             return False
 
         logger.info("止损止盈条件单校验通过: %s", plan.symbol)
@@ -1197,7 +1757,7 @@ class OrderExecutor:
                 plan.symbol, e,
             )
             try:
-                self.client.cancel_all_orders(plan.symbol)
+                self._cancel_orders_for_slot(plan.symbol, plan.direction)
             except Exception:
                 pass
             try:
@@ -1213,7 +1773,7 @@ class OrderExecutor:
                 logger.error("挂止损止盈单失败 %s: %s", plan.symbol, e2)
                 return False
 
-        if not self._verify_sl_tp_orders(plan.symbol):
+        if not self._verify_sl_tp_orders(plan):
             return False
 
         logger.info("止损止盈条件单校验通过: %s", plan.symbol)
@@ -1248,12 +1808,17 @@ class OrderExecutor:
             return False
 
         try:
-            has_sl, has_tp, _ = self._merged_sl_tp_flags(symbol)
+            has_sl, has_tp, _ = self._merged_sl_tp_flags(symbol, plan.direction)
         except Exception as e:
             logger.debug("%s ensure_sl_tp merged check: %s", pk, e)
             return True
 
         if has_sl and has_tp:
+            self._align_plan_sl_tp_from_exchange_algo(plan)
+            self._sync_stop_state_after_sl_clamp(plan)
+
+        prices_ok = has_sl and has_tp and self._exchange_sl_tp_matches_plan(plan)
+        if prices_ok:
             self._ensure_sl_tp_backoff_until.pop(pk, None)
             return True
 
@@ -1266,22 +1831,29 @@ class OrderExecutor:
             self._ensure_sl_tp_backoff_until.pop(pk, None)
             return True
 
-        logger.warning(
-            "%s 持仓存在但缺少条件单(SL=%s TP=%s)，兜底补挂",
-            pk, has_sl, has_tp,
-        )
+        if has_sl and has_tp:
+            logger.warning(
+                "%s 有条件单但与内存计划价偏差过大(SL/TP 需重挂)，兜底补挂",
+                pk,
+            )
+        else:
+            logger.warning(
+                "%s 持仓存在但缺少条件单(SL=%s TP=%s)，兜底补挂",
+                pk, has_sl, has_tp,
+            )
         if self.telegram:
             self._tg_event(
                 "sl_tp_ensure",
                 "【撤单·待补挂】\n"
                 f"{symbol} {plan.direction}\n"
-                "原因：交易所缺少完整 SL/TP 条件单，将撤销本合约全部挂单后按内存计划补挂。\n"
+                "原因：本方向缺少完整 SL/TP 条件单，将撤销本方向条件单后按内存计划补挂"
+                "（双向持仓不误撤另一腿）。\n"
                 f"缺失情况: SL={has_sl}  TP={has_tp}",
             )
         try:
-            self.client.cancel_all_orders(symbol)
+            self._cancel_orders_for_slot(symbol, plan.direction)
         except Exception as e:
-            logger.debug("%s cancel_all 前: %s", symbol, e)
+            logger.debug("%s cancel slot 前: %s", symbol, e)
 
         ok = self._place_stop_orders(
             plan,
@@ -1318,7 +1890,7 @@ class OrderExecutor:
         symbol = sym_from_key(pk)
 
         try:
-            self.client.cancel_all_orders(symbol)
+            self._cancel_orders_for_slot(symbol, plan.direction)
         except Exception as e:
             logger.warning("%s 档位切换撤单: %s", symbol, e)
 
@@ -1342,7 +1914,6 @@ class OrderExecutor:
         tier_idx = state.current_tier_idx
         tp_qty = state.quantity_total * next_tier.close_pct
 
-        from binance.utils import format_quantity, get_precision
         prec = get_precision(symbol)
         tp_qty_fmt = float(format_quantity(tp_qty, prec["qty"]))
         is_full_close = tp_qty_fmt <= 0 or (state.quantity_remaining - tp_qty) < 1e-10
@@ -1396,10 +1967,17 @@ class OrderExecutor:
         """
         symbol = sym_from_key(pk)
         try:
-            self.client.cancel_all_orders(symbol)
+            info_pre = self._active_orders.get(pk) or {}
+            plan_pre = info_pre.get("plan")
+            dir_pre = plan_pre.direction if plan_pre else dir_from_key(pk)
+            if dir_pre:
+                self._cancel_orders_for_slot(symbol, dir_pre)
+            else:
+                self.client.cancel_all_orders(symbol)
             self._tg_event(
                 "cancel_orders",
-                f"【撤单】{symbol} 平仓前已请求撤销全部挂单（普通单+条件单）",
+                f"【撤单】{symbol} 平仓前已撤销本方向条件单"
+                f"（双向持仓保留另一腿挂单）",
             )
 
             info = self._active_orders.get(pk) or {}
@@ -1457,11 +2035,14 @@ class OrderExecutor:
             logger.info("平仓成功: %s %s PnL=%.2fU 原因=%s", pk, side, pnl, reason)
 
             cob = _order_brief(close_order)
+            cpx, cpx_note = _resolve_close_fill_price(self.client, symbol, close_order)
+            cpx_line = _close_price_notify_line(symbol, cpx, cpx_note)
             self._tg_event(
                 "close_full",
                 "【平仓】全平\n"
                 f"{symbol} {side}  qty={close_qty:.6f}\n"
-                f"策略: {strat or '-'}\n"
+                + cpx_line
+                + f"策略: {strat or '-'}\n"
                 f"估算PnL≈{pnl:.4f} USDT\n"
                 f"原因: {reason}"
                 + (f"\n{cob}" if cob else ""),
@@ -1531,11 +2112,14 @@ class OrderExecutor:
             )
 
             cob = _order_brief(close_order)
+            cpx, cpx_note = _resolve_close_fill_price(self.client, symbol, close_order)
+            cpx_line = _close_price_notify_line(symbol, cpx, cpx_note)
             self._tg_event(
                 "close_partial",
                 "【平仓】部分\n"
                 f"{symbol} {side}  qty={quantity:.6f}\n"
-                f"策略: {strat or '-'}\n"
+                + cpx_line
+                + f"策略: {strat or '-'}\n"
                 f"估算PnL≈{pnl_part:.4f} USDT\n"
                 f"原因: {reason}"
                 + (f"\n{cob}" if cob else ""),
@@ -1586,15 +2170,19 @@ class OrderExecutor:
             logger.debug("%s sync_if_flat get_positions: %s", pk, e)
             return False
         msg = reason or "交易所已无持仓(条件单成交/手动平仓等)"
-        logger.info("%s %s → 撤销残留挂单并清理跟踪", pk, msg)
+        logger.info("%s %s → 撤销本方向残留条件单并清理跟踪", pk, msg)
         try:
-            self.client.cancel_all_orders(symbol)
+            if dir_ok:
+                self._cancel_orders_for_slot(symbol, dir_ok)
+            else:
+                self.client.cancel_all_orders(symbol)
         except Exception as e:
             logger.warning("%s 撤销残留挂单失败: %s", pk, e)
         self._cleanup_position(pk)
         return True
 
     def _cleanup_position(self, pk: str) -> None:
+        self._remove_dca_runtime_disk(pk)
         self._active_orders.pop(pk, None)
         self._ensure_sl_tp_backoff_until.pop(pk, None)
         self.sizer.remove_position(pk)

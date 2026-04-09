@@ -1,30 +1,75 @@
 """
-从 binance/config.yaml 的 `llm:` 段加载设置，并同步到环境变量（供 omlx_client / trading_commentary 使用）。
+从环境变量、可选 ``LLM_CONFIG_JSON`` 加载 ``llm`` 段，并同步到环境变量（供 omlx_client / trading_commentary 使用）。
 """
 
 from __future__ import annotations
 
+import json
+import logging
 import os
-from pathlib import Path
 from typing import Any
 
-import yaml
+logger = logging.getLogger(__name__)
 
 _llm_section: dict[str, Any] | None = None
 
 
-def load_llm_section(config_path: str) -> dict[str, Any] | None:
-    """读取 YAML 中的 llm 段，写入 OMLX_* / LLM_COMMENTARY，并缓存本模块。"""
+def _llm_dict_from_env() -> dict[str, Any]:
+    """用已有 OMLX_* / LLM_* 等环境变量拼出与 YAML 段等价的 dict。"""
+    d: dict[str, Any] = {}
+    if os.getenv("OMLX_BASE_URL"):
+        d["omlx_base_url"] = os.getenv("OMLX_BASE_URL")
+    if os.getenv("OMLX_ORIGIN"):
+        d["omlx_origin"] = os.getenv("OMLX_ORIGIN")
+    if os.getenv("OMLX_MODEL"):
+        d["omlx_model"] = os.getenv("OMLX_MODEL")
+    if os.getenv("OMLX_API_KEY"):
+        d["omlx_api_key"] = os.getenv("OMLX_API_KEY")
+    if os.getenv("OMLX_TIMEOUT_SEC"):
+        try:
+            d["omlx_timeout_sec"] = float(os.environ["OMLX_TIMEOUT_SEC"])
+        except (TypeError, ValueError):
+            pass
+    lc = os.getenv("LLM_COMMENTARY", "").strip().lower()
+    if lc in ("1", "true", "yes", "on"):
+        d["commentary_enabled"] = True
+    elif lc in ("0", "false", "no", "off"):
+        d["commentary_enabled"] = False
+    td = os.getenv("TELEGRAM_LLM_DIGEST", "").strip().lower()
+    if td in ("1", "true", "yes", "on"):
+        d["telegram_digest_enabled"] = True
+    elif td in ("0", "false", "no", "off"):
+        d["telegram_digest_enabled"] = False
+    return d
+
+
+def load_llm_section(_deprecated_config_path: str | None = None) -> dict[str, Any] | None:
+    """
+    加载 LLM 相关配置并写入 OMLX_* / LLM_COMMENTARY，缓存到本模块。
+
+    优先级：``LLM_CONFIG_JSON``（JSON 对象，可为 ``{\"llm\": {...}}`` 或整段 llm 键）>
+    环境变量拼表 > 无配置。
+    """
     global _llm_section
+    _ = _deprecated_config_path
     _llm_section = None
-    p = Path(config_path)
-    if not p.is_file():
+
+    llm: dict[str, Any] | None = None
+    raw_json = os.getenv("LLM_CONFIG_JSON", "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                llm = parsed.get("llm") if isinstance(parsed.get("llm"), dict) else parsed
+        except json.JSONDecodeError as e:
+            logger.warning("LLM_CONFIG_JSON 解析失败: %s", e)
+
+    if not llm:
+        llm = _llm_dict_from_env()
+
+    if not llm:
         return None
-    with open(p, encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
-    llm = cfg.get("llm")
-    if not llm or not isinstance(llm, dict):
-        return None
+
     _llm_section = llm
     _apply_llm_to_environ(llm)
     return llm
@@ -41,7 +86,6 @@ def _apply_llm_to_environ(llm: dict[str, Any]) -> None:
     if url is not None and str(url).strip():
         bu = str(url).strip().rstrip("/")
         os.environ["OMLX_BASE_URL"] = bu
-        # 管理后台与 /admin/api/reload 使用站点根，不含 /v1
         if bu.endswith("/v1"):
             os.environ["OMLX_ORIGIN"] = bu[: -len("/v1")]
         else:
@@ -60,7 +104,6 @@ def _apply_llm_to_environ(llm: dict[str, Any]) -> None:
         ks = str(key).strip()
         if ks:
             os.environ["OMLX_API_KEY"] = ks
-        # 不在 YAML 中写密钥时保留 ``.env`` 里已设置的 OMLX_API_KEY
 
     ots = llm.get("omlx_timeout_sec")
     if ots is not None:

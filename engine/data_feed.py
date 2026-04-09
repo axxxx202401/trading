@@ -24,6 +24,34 @@ from binance.websocket_client import BinanceWebSocket
 logger = logging.getLogger(__name__)
 
 
+def _interval_minutes(iv: str) -> float:
+    """
+    将币安 K 线周期转为「约分钟数」，用于比较长短（1m < 5m < 1h < 4h）。
+    合并策略周期后经 sorted() 的字母序不可靠，不得用于判断哪根 K 线更新鲜。
+    """
+    s = (iv or "").strip()
+    if not s:
+        return 1e12
+    last = s[-1]
+    head = s[:-1]
+    try:
+        n = float(head)
+    except (TypeError, ValueError):
+        return 1e12
+    if last == "M":
+        return n * 30 * 1440.0
+    low = last.lower()
+    if low == "m":
+        return n
+    if low == "h":
+        return n * 60.0
+    if low == "d":
+        return n * 1440.0
+    if low == "w":
+        return n * 10080.0
+    return 1e12
+
+
 @dataclass
 class KlineBuffer:
     """K 线数据缓存"""
@@ -284,18 +312,35 @@ class DataFeed:
         return None
 
     def get_current_price(self, symbol: str) -> float:
-        """获取当前价格（优先使用最小周期的缓存）"""
-        for interval in reversed(self.intervals):
-            buf = self.get_buffer(symbol, interval)
-            if buf and buf.closes:
-                return buf.last_close
+        """
+        获取用于风控/止盈止损判断的「当前价」。
+
+        顺序：**标记价**（与合约条件单、强平一致）→ **最新成交** → **最短周期 K 线收盘价**。
+        避免重启后仅用陈旧大周期 K 线收盘价，导致与实盘价差过大、误判止损。
+        """
+        try:
+            p = self.client.get_premium_index(symbol)
+            if isinstance(p, dict):
+                mp = float(p.get("markPrice", 0))
+                if mp > 0:
+                    return mp
+        except Exception as e:
+            logger.debug("get_premium_index %s: %s", symbol, e)
 
         try:
             ticker = self.client.get_ticker_price(symbol)
             if isinstance(ticker, dict):
-                return float(ticker.get("price", 0))
-        except Exception:
-            pass
+                px = float(ticker.get("price", 0))
+                if px > 0:
+                    return px
+        except Exception as e:
+            logger.debug("get_ticker_price %s: %s", symbol, e)
+
+        for interval in sorted(self.intervals, key=_interval_minutes):
+            buf = self.get_buffer(symbol, interval)
+            if buf and buf.closes:
+                return buf.last_close
+
         return 0.0
 
     # ─── 市场结构数据 ─────────────────────────────────────────

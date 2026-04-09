@@ -1,4 +1,4 @@
-"""为 Web 进程提供 BinanceClient（与主程序共用 config.yaml）。"""
+"""为 Web 进程提供 BinanceClient（与主程序共用环境变量配置）。"""
 from __future__ import annotations
 
 import sys
@@ -15,23 +15,17 @@ _client: BinanceClient | None = None
 _market_client: BinanceClient | None = None
 
 
-def get_config_path(trading_root: Path) -> Path:
-    return trading_root / "binance" / "config.yaml"
-
-
-def get_trading_client(trading_root: Path) -> BinanceClient:
+def get_trading_client(_trading_root: Path) -> BinanceClient:
     global _client
     if _client is None:
-        p = get_config_path(trading_root)
-        _client = BinanceClient(BinanceConfig(config_file=str(p)) if p.is_file() else BinanceConfig())
+        _client = BinanceClient(BinanceConfig())
     return _client
 
 
 def get_market_client(trading_root: Path) -> BinanceClient:
     """testnet + extra_data_from_mainnet 时用主网拉行情/K 线。"""
     global _market_client
-    cfg_path = get_config_path(trading_root)
-    cfg = BinanceConfig(config_file=str(cfg_path)) if cfg_path.is_file() else BinanceConfig()
+    cfg = BinanceConfig()
     if cfg.testnet and getattr(cfg, "extra_data_from_mainnet", True):
         mk = getattr(cfg, "mainnet_api_key", "") or ""
         ms = getattr(cfg, "mainnet_secret_key", "") or ""

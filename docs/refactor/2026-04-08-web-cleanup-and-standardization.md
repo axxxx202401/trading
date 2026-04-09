@@ -164,3 +164,4 @@
 - **测试**：`test_strategy_growth_sl_ratio` 与当前「PF ceiling / bump_sl_share」文案对齐（抬高 `pf_ceiling` 以隔离止损占比逻辑）。
 - **Ruff**：修正 `strategy_instance` 未用 `time` 顶层导入、动态补仓 `_trig_mult` 命名；`test_reverse_signal_min_profit` import 排序。
 - **前端**：`api/client.ts` 补充 `DashboardInsightPayload` / `DashboardSummary`；`Dashboard.vue` / `Journal.vue` 与 `vue-tsc` 对齐；CI 增加 `npm run typecheck`。
+- **清理（持续）**：删除本地 `.history/`；删除 `binance/config.yaml.bak.*` 时间戳备份；删除未纳入文档索引且与 `ROADMAP`/`PLAN` 重叠的 `docs/DEVELOPMENT_ROADMAP_V2.md`（需可从 Git 历史恢复）；`.gitignore` 增加 `*.bak.*` / `binance/config.yaml.bak*`。

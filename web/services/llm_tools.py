@@ -622,7 +622,7 @@ def execute_tool(
         return json.dumps(trading_strategy_snapshot_json(trading_root), ensure_ascii=False)
 
     if name == "update_trading_strategy_config":
-        src = strategy_db_llm.strategy_source_from_yaml(trading_root)
+        src = strategy_db_llm.strategy_source_from_runtime(db)
         if src == "database":
             return json.dumps(
                 {
@@ -756,7 +756,7 @@ def execute_tool(
         )
 
     if name == "get_runtime_trading_settings":
-        merged = runtime_settings_svc.get_merged_config(db, str(trading_root / "binance" / "config.yaml"))
+        merged = runtime_settings_svc.get_merged_config(db)
         raw = runtime_settings_svc.get_raw_db_config(db)
         return json.dumps(
             {"ok": True, "merged": merged, "database_patch": raw},
@@ -768,7 +768,7 @@ def execute_tool(
         if not isinstance(patch, dict):
             return json.dumps({"ok": False, "error": "patch 须为对象"}, ensure_ascii=False)
         out = runtime_settings_svc.update_merged_config(db, patch)
-        merged = runtime_settings_svc.get_merged_config(db, str(trading_root / "binance" / "config.yaml"))
+        merged = runtime_settings_svc.get_merged_config(db)
         return json.dumps({"ok": True, "stored": out, "merged": merged}, ensure_ascii=False)
 
     if name == "get_account_snapshot":

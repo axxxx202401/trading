@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from utils_pos_key import pos_key
+from utils.pos_key import pos_key
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ class TPTierState:
     move_sl_breakeven: bool     # 触发后 SL→保本
     start_trail: bool           # 触发后启动/更新移动止损
     trail_atr_mult: float       # 移动止损 ATR 倍数
+    ratio: float = 1.0          # 相对 SL 距离的倍数（与 TPPlan.levels[].ratio 一致，补仓后重算价用）
     hit: bool = False
 
 
@@ -182,6 +183,7 @@ class StopLossManager:
                 move_sl_breakeven=lv.move_sl_breakeven,
                 start_trail=lv.start_trail,
                 trail_atr_mult=lv.trail_atr_mult,
+                ratio=float(lv.ratio),
             ))
 
         first_tp = tiers[0].price if tiers else entry_price
@@ -248,11 +250,11 @@ class StopLossManager:
             stop_distance = abs(entry_price - stop_loss)
             for tier in state.tp_tiers:
                 tier.hit = False
-            for i, tier in enumerate(state.tp_tiers):
+                r = max(0.02, float(getattr(tier, "ratio", 1.0)))
                 if state.direction == "LONG":
-                    tier.price = round(entry_price + stop_distance * (i + 1), 8)
+                    tier.price = round(entry_price + stop_distance * r, 8)
                 else:
-                    tier.price = round(entry_price - stop_distance * (i + 1), 8)
+                    tier.price = round(entry_price - stop_distance * r, 8)
             state.current_tier_idx = 0
             logger.info(
                 "补仓后更新多档止损: %s 新均价=%.2f 止损=%.2f qty=%.4f tiers=%d",
@@ -297,6 +299,7 @@ class StopLossManager:
                 move_sl_breakeven=lv.move_sl_breakeven,
                 start_trail=lv.start_trail,
                 trail_atr_mult=lv.trail_atr_mult,
+                ratio=float(lv.ratio),
             ))
 
         state.entry_price = entry_price
@@ -336,6 +339,17 @@ class StopLossManager:
     # --- 旧模式 ---
 
     def _check_long(self, state: StopState, price: float, atr_value: float) -> str | None:
+        ep = float(state.entry_price)
+        sl = float(state.stop_loss)
+        eps_g = max(ep * 1e-8, 1e-12)
+        if sl >= ep - eps_g:
+            logger.error(
+                "%s LONG 止损 %.8f 未低于入场 %.8f，跳过本次触发检查",
+                state.symbol,
+                sl,
+                ep,
+            )
+            return None
         if price <= state.stop_loss:
             logger.warning("%s 触发止损 price=%.2f <= stop=%.2f", state.symbol, price, state.stop_loss)
             return "STOP_LOSS"
@@ -372,6 +386,17 @@ class StopLossManager:
         return None
 
     def _check_short(self, state: StopState, price: float, atr_value: float) -> str | None:
+        ep = float(state.entry_price)
+        sl = float(state.stop_loss)
+        eps_g = max(ep * 1e-8, 1e-12)
+        if sl <= ep + eps_g:
+            logger.error(
+                "%s SHORT 止损 %.8f 未高于入场 %.8f，跳过本次触发检查",
+                state.symbol,
+                sl,
+                ep,
+            )
+            return None
         if price >= state.stop_loss:
             logger.warning("%s 触发止损 price=%.2f >= stop=%.2f", state.symbol, price, state.stop_loss)
             return "STOP_LOSS"
@@ -410,6 +435,25 @@ class StopLossManager:
 
     def _check_multi(self, state: StopState, price: float, atr_value: float) -> str | None:
         is_long = state.direction == "LONG"
+        ep = float(state.entry_price)
+        sl = float(state.stop_loss)
+        eps_g = max(ep * 1e-8, 1e-12)
+        if is_long and sl >= ep - eps_g:
+            logger.error(
+                "%s LONG 止损 %.8f 未低于入场 %.8f，跳过本次触发检查",
+                state.symbol,
+                sl,
+                ep,
+            )
+            return None
+        if not is_long and sl <= ep + eps_g:
+            logger.error(
+                "%s SHORT 止损 %.8f 未高于入场 %.8f，跳过本次触发检查",
+                state.symbol,
+                sl,
+                ep,
+            )
+            return None
 
         # 1. 止损
         if is_long and price <= state.stop_loss:

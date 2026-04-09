@@ -80,8 +80,7 @@ def chat(
     from llm.settings import load_llm_section
 
     s = get_settings()
-    cfg_path = s.trading_root / "binance" / "config.yaml"
-    load_llm_section(str(cfg_path))
+    load_llm_section()
 
     msgs = build_messages_for_chat(
         db,
@@ -143,8 +142,7 @@ def chat_stream(
     from llm.settings import load_llm_section
 
     s = get_settings()
-    cfg_path = s.trading_root / "binance" / "config.yaml"
-    load_llm_section(str(cfg_path))
+    load_llm_section()
 
     msgs = build_messages_for_chat(
         db,

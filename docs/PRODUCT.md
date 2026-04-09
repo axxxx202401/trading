@@ -1,8 +1,11 @@
 # 产品说明
 
+> 路径：`/Volumes/TRANSCEND/works/objects/py/trading/docs/PRODUCT.md`  
+> 与实现细节互补：[PLAN.md](PLAN.md)、[WEB_PANEL_DEV.md](WEB_PANEL_DEV.md)、[CONFIGURATION.md](CONFIGURATION.md)。
+
 ## 1. 定位
 
-面向 **币安 USDT-M 永续** 的 **规则优先** 自动交易系统：多因子打分 + 双周期确认 + 风控执行；可选 **本地 LLM（oMLX + LoRA）** 做信号解说与学习样本沉淀，**不替代** 下单逻辑。
+面向 **币安 USDT-M 永续** 的 **规则优先** 自动交易系统：多因子打分 + 双周期确认 + 风控执行；可选 **本地 LLM（oMLX + LoRA）** 做信号解说、日终 trade review 与学习样本沉淀，**不替代** 下单逻辑。
 
 ---
 
@@ -11,13 +14,14 @@
 | 能力 | 说明 |
 |------|------|
 | 多因子信号 | 趋势、动量、结构、情绪、成交量；可配置阈值与权重 |
-| 双策略 | swing（默认 4H/1H）与 scalp（可配周期与品种白名单） |
-| 风控 | 单日亏损上限、连续亏损冷静、单笔风险上限、最小名义与费后过滤 |
-| 执行 | 市价/限价、止损止盈与分批、持仓监控（不再按持仓时长强制平仓） |
+| 双策略 | **swing**（默认 4H/1H）与 **scalp**（可配周期与品种白名单）；多策略实例并行 |
+| 风控 | 单日亏损上限、连续亏损冷静、单笔风险上限、最小名义与费后过滤；相关性等守卫（见配置） |
+| 执行 | 市价/限价开仓；**币安 Algo 条件单**挂 SL/TP（含部分减仓的 `reduceOnly` 语义）；**动态止盈**、**ATR 动态止损**、多档止盈与程序侧触发；补仓场景下可 **双止盈腿**（主仓与补仓段）；持仓监控触发部分/全平（不按持仓时长强制平仓） |
 | 数据增强 | 资金费、多空比、OI、taker、清算、恐惧贪婪、期现溢价等（依赖 API 可用性） |
-| 可观测 | PostgreSQL 流水（`trade_journal_events`）、可选 CSV 备份、`income` 汇总、Telegram、交易所快照 |
-| Web 控制台 | FastAPI + 前端：配置、K 线、统计、策略库（PostgreSQL）、可选页面大模型；详见 [WEB_PANEL_DEV.md](WEB_PANEL_DEV.md) |
-| 持续改进（可选） | 策略成长（流水驱动门槛微调）、数据库侧自适应边界微调、`db_strategy_adaptive`；LoRA 再训练链 |
+| 可观测 | **PostgreSQL** 主存流水（`trade_journal_events`）；可选 CSV 备份与 **CSV→PG 补录**（迁移）；`income` 汇总、Telegram、交易所快照；**概览 insight**（近 7/30 天盈亏、成长状态摘要等） |
+| Web 控制台 | **需登录**（面板密钥）。页面：**概览**（余额/持仓/流水条数，可选聚合 insight）、**K 线**（平仓事件标注）、**统计**（overview、按窗口 PnL、按原因/品种、**trade_reviews** 窗口）、**交易流水**（分页、筛选、**平仓汇总**）、**机器人 / 控制中心 / 运行时**、**配置**（YAML 等）、**大模型** 与 **大模型学习**（LoRA 管线入口）；API 见 [WEB_PANEL_DEV.md](WEB_PANEL_DEV.md) |
+| 配置与部署 | **`web/.env` 与 `binance/config.yaml` 分层**；支持 **`BINANCE_*` 等环境变量覆盖 YAML**；给他人安装见 [INSTALL.md](INSTALL.md) |
+| 持续改进（可选） | **策略成长**（`strategy_growth`，流水驱动门槛微调）；数据库侧自适应边界微调、`db_strategy_adaptive`；**LoRA** 再训练与 oMLX 热重载 |
 
 ---
 

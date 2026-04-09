@@ -41,13 +41,28 @@ export const STRATEGY_FIELD_GROUPS: StrategyFieldGroup[] = [
       F("leverage_max", "最大杠杆", "int", { min: 1, max: 125 }),
       F("use_limit_entry", "限价开仓", "bool"),
       F("limit_entry_timeout", "限价超时 (秒)", "int", { min: 1 }),
+      F("reentry_churn_cooldown_sec", "再开冷却 (秒，0=关)", "int", { min: 0 }),
+      F("reentry_churn_min_bps", "同价附近阈值 (bps)", "float", { step: 1, min: 0 }),
       F("use_dynamic_tp", "动态止盈", "bool"),
       F("tp_ratio", "盈亏比锚点", "float", { step: 0.05, min: 0 }),
       F("tp1_close_fraction", "首笔止盈平仓比例", "float", { step: 0.05, min: 0, max: 1 }),
-      F("min_tp1_profit_fee_mult", "首止盈毛利 ≥ 手续费×", "float", { step: 0.5, min: 0 }),
+      F("min_tp1_profit_fee_mult", "首止盈毛利 ≥ 手续费×（锚点）", "float", { step: 0.5, min: 0 }),
+      F("dynamic_min_tp1_fee_mult", "首止盈手续费倍数动态微调", "bool"),
       F("min_order_notional_usdt", "最小名义 (USDT)", "float", { step: 5, min: 0 }),
       F("fee_assume_round_trip_pct", "假设往返手续费比例", "float", { step: 0.0001, min: 0 }),
       F("min_data_size", "最少 K 线条数", "int", { min: 1 }),
+      F("sl_tp_rehang_skip_entry_frac", "重挂跳过: 入场价比例阈值", "float", {
+        step: 1e-5,
+        min: 0,
+      }),
+      F("sl_tp_rehang_skip_atr_mult", "重挂跳过: ×ATR(14) 系数", "float", {
+        step: 0.01,
+        min: 0,
+      }),
+      F("sl_tp_rehang_skip_abs_floor", "重挂跳过: 绝对下限 (USDT)", "float", {
+        step: 0.05,
+        min: 0,
+      }),
     ],
   },
   {
@@ -93,6 +108,18 @@ export const STRATEGY_FIELD_GROUPS: StrategyFieldGroup[] = [
       F("averaging_qty_fraction", "补仓数量占首笔比例", "float", { step: 0.05, min: 0 }),
       F("averaging_require_signal_strength", "补仓仍要求信号强度", "bool"),
       F("averaging_min_interval_sec", "补仓最小间隔 (秒)", "int", { min: 0 }),
+      F(
+        "averaging_min_adverse_since_last_atr",
+        "再补仓: 较上次补仓价不利方向 ≥ 本系数×ATR",
+        "float",
+        { step: 0.02, min: 0 },
+      ),
+      F(
+        "averaging_min_adverse_floor_bps",
+        "不利位移 bps 锚点 (与 k×ATR 取 max；引擎再按波动/ADX/层数/浮亏/仓位动态调整)",
+        "float",
+        { step: 1, min: 0 },
+      ),
     ],
   },
 ];

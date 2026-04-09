@@ -2,7 +2,7 @@
 根据 PostgreSQL ``trade_journal_events`` 中的平仓流水，在「安全边界」内微调数据库里各合约绑定的
 extra_params（覆盖模板），使 entry / 止损宽度 / 盈亏比等随近期表现略作调整；需 strategy_source=database。
 
-启用：binance/config.yaml 顶层 db_strategy_adaptive.enabled: true。需 ``DATABASE_URL``。
+启用：PostgreSQL ``trading_runtime_settings.config`` 中 ``db_strategy_adaptive.enabled``。需 ``DATABASE_URL``。
 
 说明：
 - 非机器学习「训练」，而是带上下限的规则式反馈；样本过少时不改。
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 class DbAdaptiveConfig:
     enabled: bool = False
     interval_sec: int = 21_600
-    # 已废弃：分析仅读 PostgreSQL；保留字段仅为兼容旧版 config.yaml
+    # 已废弃：分析仅读 PostgreSQL；保留字段仅为兼容旧配置结构
     journal_path: str = ""
     min_close_trades: int = 15
     recent_days: float = 30.0
@@ -66,17 +66,6 @@ class DbAdaptiveConfig:
             if f in raw:
                 kw[f] = raw[f]
         return cls(**kw)
-
-
-def load_db_adaptive_config(yaml_path: str) -> DbAdaptiveConfig:
-    try:
-        import yaml
-        with open(yaml_path, encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
-    except Exception as e:
-        logger.warning("读取 db_strategy_adaptive 配置失败: %s", e)
-        return DbAdaptiveConfig()
-    return DbAdaptiveConfig.from_yaml_dict(cfg.get("db_strategy_adaptive"))
 
 
 def _deep_merge_dict(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
@@ -255,6 +244,16 @@ def run_db_adaptive_tick(
             new_extra["strong_threshold"] = round(new_s, 4)
             new_extra["stop_loss_atr_mult"] = round(new_sl, 4)
             new_extra["tp_ratio"] = round(new_tp, 4)
+            from strategy.param_bounds import clamp_flat_params
+
+            kind = str(tpl.base_kind).strip().lower()
+            new_extra, _bound_notes = clamp_flat_params(new_extra, kind)
+            if _bound_notes:
+                logger.info(
+                    "[DB自适应] %s 写库前核心参数夹紧: %s",
+                    sym,
+                    "; ".join(_bound_notes),
+                )
             new_extra["_adaptive_note"] = {
                 "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "reason": reason,

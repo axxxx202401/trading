@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-一次性测试：读取 binance/config.yaml 中的 Telegram 配置并发送测试消息；
+一次性测试：从环境变量读取 Telegram 配置并发送测试消息；
 可选拉取 24h/7d/30d 滚动费后盈亏并一并推送（需有效 API 密钥）。
 """
 from __future__ import annotations
@@ -20,10 +20,9 @@ from engine.telegram_notifier import load_telegram_notifier
 
 
 def main() -> None:
-    cfg_path = os.path.join(_ROOT, "binance", "config.yaml")
-    tg = load_telegram_notifier(cfg_path if os.path.exists(cfg_path) else None)
+    tg = load_telegram_notifier()
     if not tg.enabled:
-        print("Telegram 未启用：请在 binance/config.yaml 中配置 telegram.bot_token 与 chat_id")
+        print("Telegram 未启用：请配置 TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID 等环境变量")
         sys.exit(1)
 
     ok = tg.send("【测试】币安交易机器人 Telegram 配置正常。")
@@ -33,7 +32,7 @@ def main() -> None:
         return
 
     try:
-        config = BinanceConfig(config_file=cfg_path) if os.path.exists(cfg_path) else BinanceConfig()
+        config = BinanceConfig()
         client = BinanceClient(config)
         log_hourly_pnl_report(client, telegram=tg, tag="[测试-盈亏]")
     except Exception as e:

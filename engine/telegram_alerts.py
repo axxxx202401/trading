@@ -1,7 +1,7 @@
 """
 可选运维告警：Telegram 推送（与成交通知共用 bot，独立开关）。
 
-配置：``binance/config.yaml`` → ``telegram.alerts``；``TELEGRAM_ALERTS_*`` 环境变量覆盖 YAML（见 ``config/telegram_env.py``）。
+配置：``TELEGRAM_ALERTS_*`` 环境变量（见 ``config/telegram_env.py``）；可选 ``merged_telegram`` 来自 PostgreSQL。
 """
 from __future__ import annotations
 
@@ -47,28 +47,12 @@ def _alerts_config_from_raw(raw: dict[str, Any]) -> TelegramAlertsConfig:
 
 
 def load_telegram_alerts_config(
-    config_yaml_path: str,
     alerts_override: dict[str, Any] | None = None,
 ) -> TelegramAlertsConfig:
     """
-    从 ``config.yaml`` 的 ``telegram.alerts`` 读取；环境变量 ``TELEGRAM_ALERTS_*`` 覆盖 YAML；
-    若提供 ``alerts_override``（如 PG 合并结果）再浅层覆盖。
+    从环境变量 ``TELEGRAM_ALERTS_*`` 读取；若提供 ``alerts_override``（如 PG 合并结果）再浅层覆盖。
     """
-    import os
-
-    import yaml
-
     base_raw: dict[str, Any] = {}
-    if config_yaml_path and os.path.isfile(config_yaml_path):
-        try:
-            with open(config_yaml_path, encoding="utf-8") as f:
-                root = yaml.safe_load(f) or {}
-            tg = root.get("telegram") or {}
-            r = tg.get("alerts")
-            if isinstance(r, dict):
-                base_raw = dict(r)
-        except Exception as e:
-            logger.debug("读取 telegram.alerts 失败: %s", e)
     env_alerts = alerts_subdict_from_env()
     if env_alerts:
         base_raw = {**base_raw, **env_alerts}

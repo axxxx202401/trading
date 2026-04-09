@@ -79,17 +79,13 @@ _bot_thread: threading.Thread | None = None
 _bot_instance: Any = None  # MultiStrategyBot | None
 
 
-def _config_file() -> str:
-    return str(get_settings().trading_root / "binance" / "config.yaml")
-
-
 def _run_embedded() -> None:
     global _bot_instance, _bot_thread
     try:
         from engine.bot_runtime import load_bot_runtime
         from engine.multi_strategy_bot import MultiStrategyBot
 
-        config, profiles = load_bot_runtime(_config_file())
+        config, profiles = load_bot_runtime()
         if not profiles:
             logger.info("没有启用的策略绑定，内嵌机器人保持停止")
             return
